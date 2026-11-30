@@ -235,7 +235,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			decision := authorizationAuditMetadata(result, err, authorizationContextErr)
 			r = r.WithContext(lifecycle.WithAuthorizationAuditMetadata(r.Context(), decision))
 			if decision.Outcome != string(AuthorizationOutcomeAllow) {
-				s.writeError(rw, r, domain.ErrForbidden)
+				if err := s.writeErrorWithAuditResult(rw, r, domain.ErrForbidden); err != nil {
+					recordEventMetric("authorization:audit_persistence_failure")
+				}
 				return
 			}
 		}
@@ -1497,12 +1499,16 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	_ = s.writeErrorWithAuditResult(w, r, err)
+}
+
+func (s *Server) writeErrorWithAuditResult(w http.ResponseWriter, r *http.Request, err error) error {
 	status := statusForError(err)
 	auditErr := err
 	if errors.Is(err, errACMEBadNonce) {
 		auditErr = domain.ErrInvalidRequest
 	}
-	_ = s.service.RecordAPIFailure(r.Context(), requestActor(r), lifecycle.APIFailureAuditRequest{
+	persistenceErr := s.service.RecordAPIFailure(r.Context(), requestActor(r), lifecycle.APIFailureAuditRequest{
 		Method:     r.Method,
 		Path:       r.URL.Path,
 		StatusCode: status,
@@ -1510,9 +1516,10 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	})
 	if isPublicACMEProtocolEndpoint(r.Method, r.URL.Path) {
 		s.writeACMEProblem(w, r, status, err)
-		return
+		return persistenceErr
 	}
 	writeJSON(w, status, errorResponse{Error: publicErrorMessage(err)})
+	return persistenceErr
 }
 
 func (s *Server) writeACMEProblem(w http.ResponseWriter, r *http.Request, status int, err error) {

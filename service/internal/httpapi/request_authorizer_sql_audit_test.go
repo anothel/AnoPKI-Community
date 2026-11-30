@@ -16,6 +16,7 @@ import (
 
 	"github.com/anothel/anopki/service/internal/domain"
 	"github.com/anothel/anopki/service/internal/lifecycle"
+	"github.com/anothel/anopki/service/internal/observability"
 	"github.com/anothel/anopki/service/internal/store"
 )
 
@@ -29,19 +30,22 @@ const (
 	sqlAuditIdentity    = "fixture-body-value"
 	sqlAuditPolicy      = "fixture-policy-v1"
 	sqlAuditDatabase    = "request-audit.db"
+	sqlAuditMetric      = "authorization:audit_persistence_failure"
 )
 
 type sqlAuditRequestCase struct {
-	name      string
-	decision  AuthorizationOutcome
-	childErr  error
-	parentErr error
-	status    int
-	outcome   string
-	evaluator string
+	name        string
+	decision    AuthorizationOutcome
+	childErr    error
+	parentErr   error
+	status      int
+	outcome     string
+	evaluator   string
+	metricDelta int64
 }
 
 func TestRequestAuthorizerSQLAudit(t *testing.T) {
+	// Run the cases sequentially because the event counter is process-wide.
 	controls := []sqlAuditRequestCase{
 		{name: "healthy_allow", decision: AuthorizationOutcomeAllow, status: http.StatusCreated, outcome: "allow", evaluator: "ok"},
 		{name: "healthy_deny", decision: AuthorizationOutcomeDeny, status: http.StatusForbidden, outcome: "deny", evaluator: "ok"},
@@ -63,7 +67,7 @@ func TestRequestAuthorizerSQLAudit(t *testing.T) {
 		},
 		{
 			name: "parent_canceled_during_evaluation", decision: AuthorizationOutcomeAllow,
-			childErr: context.Canceled, parentErr: context.Canceled, status: http.StatusForbidden,
+			childErr: context.Canceled, parentErr: context.Canceled, status: http.StatusForbidden, metricDelta: 1,
 		},
 	}
 	for _, tc := range cancellations {
@@ -77,9 +81,11 @@ func TestRequestAuthorizerSQLAudit(t *testing.T) {
 		ctx = lifecycle.WithAuditRequestMetadata(ctx, lifecycle.AuditRequestMetadata{RequestID: "sqlite-audit-transaction-control"})
 		cancel()
 
+		metricBefore := observability.EventMetricValue(sqlAuditMetric)
 		err := svc.RecordAPIFailure(ctx, sqlAuditActor, lifecycle.APIFailureAuditRequest{
 			Method: http.MethodPost, Path: "/identities", StatusCode: http.StatusForbidden, Err: domain.ErrForbidden,
 		})
+		assertSQLAuditMetricDelta(t, metricBefore, 0)
 		if ctx.Err() != context.Canceled || !errors.Is(err, context.Canceled) {
 			t.Errorf("transaction control context = %v, RecordAPIFailure = %v, want context.Canceled for both", ctx.Err(), err)
 		}
@@ -87,6 +93,34 @@ func TestRequestAuthorizerSQLAudit(t *testing.T) {
 		assertSQLAuditDomainState(t, db, signer, 0)
 		t.Log("direct failure-audit control used a pre-canceled context; expected zero new audit rows")
 	})
+	t.Run("unrelated_authentication_rejection", func(t *testing.T) {
+		db, repo, svc, signer := newSQLAuditFixture(t)
+		before := readSQLAuditEvents(t, repo)
+		ctx, cancel := context.WithCancel(t.Context())
+		// Missing credentials reject before authorization. The canceled context also prevents audit persistence.
+		cancel()
+		server := NewWithAuthorizer(svc, AuthConfig{Mode: AuthModeAPIKey}, ACMEConfig{}, nil)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/identities", nil)
+		res := httptest.NewRecorder()
+
+		metricBefore := observability.EventMetricValue(sqlAuditMetric)
+		server.ServeHTTP(res, req)
+		assertSQLAuditMetricDelta(t, metricBefore, 0)
+		if res.Code != http.StatusUnauthorized {
+			t.Errorf("recorder status = %d, want %d", res.Code, http.StatusUnauthorized)
+		}
+		assertSQLAuditDelta(t, repo, before, 0)
+		assertSQLAuditDomainState(t, db, signer, 0)
+	})
+}
+
+func assertSQLAuditMetricDelta(t *testing.T, before, want int64) {
+	t.Helper()
+	got := observability.EventMetricValue(sqlAuditMetric) - before
+	if got != want {
+		t.Errorf("%s delta = %d, want %d", sqlAuditMetric, got, want)
+	}
+	t.Logf("%s delta = %d", sqlAuditMetric, got)
 }
 
 func testSQLAuditRequest(t *testing.T, tc sqlAuditRequestCase) {
@@ -141,7 +175,9 @@ func testSQLAuditRequest(t *testing.T, tc sqlAuditRequestCase) {
 	req.Header.Set("Cookie", "session="+sqlAuditCookie)
 	req.Header.Set("X-Request-ID", requestID)
 	res := httptest.NewRecorder()
+	metricBefore := observability.EventMetricValue(sqlAuditMetric)
 	server.ServeHTTP(res, req)
+	assertSQLAuditMetricDelta(t, metricBefore, tc.metricDelta)
 
 	if calls != 1 || res.Code != tc.status || res.Header().Get("X-Request-ID") != requestID || parent.Err() != tc.parentErr {
 		t.Errorf("evaluator calls = %d, recorder status = %d, request ID matched = %t, parent = %v; want 1, %d, true, %v",
@@ -157,6 +193,15 @@ func testSQLAuditRequest(t *testing.T, tc sqlAuditRequestCase) {
 		}
 	}
 	assertSQLAuditDomainState(t, db, signer, wantIdentities)
+	readCtx, stop := context.WithTimeout(t.Context(), sqlAuditTestTimeout)
+	defer stop()
+	key, err := repo.GetAPIKey(readCtx, sqlAuditKeyID)
+	if err != nil {
+		t.Fatalf("read back authenticated API key: %v", err)
+	}
+	if !key.LastUsedAt.Equal(testNow) || !key.UpdatedAt.Equal(testNow) {
+		t.Errorf("stored API key last used at %s and updated at %s, want %s for both", key.LastUsedAt, key.UpdatedAt, testNow)
+	}
 	if tc.parentErr == context.Canceled {
 		// A valid chain with no new rows records the current best-effort audit gap.
 		assertSQLAuditDelta(t, repo, before, 0)
@@ -176,8 +221,6 @@ func testSQLAuditRequest(t *testing.T, tc sqlAuditRequestCase) {
 		"authorization_reason_code":      "fixture.identity.create",
 	}
 	if tc.status == http.StatusCreated {
-		readCtx, stop := context.WithTimeout(t.Context(), sqlAuditTestTimeout)
-		defer stop()
 		var body apiIdentity
 		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || body.ID == "" {
 			t.Fatal("created response did not contain an identity ID")
@@ -244,7 +287,8 @@ func newSQLAuditFixture(t *testing.T) (*sql.DB, *store.SQLStore, *lifecycle.Serv
 	if err := repo.CreateAPIKey(ctx, domain.APIKey{
 		ID: sqlAuditKeyID, Name: sqlAuditKeyID, Actor: sqlAuditActor,
 		TokenHash: lifecycle.HashAPIKeyToken(sqlAuditToken), Status: domain.APIKeyActive,
-		Scopes: []domain.APIKeyScope{domain.APIKeyScopeWrite}, CreatedAt: testNow, UpdatedAt: testNow,
+		Scopes:    []domain.APIKeyScope{domain.APIKeyScopeWrite},
+		CreatedAt: testNow.Add(-time.Minute), UpdatedAt: testNow.Add(-time.Minute),
 	}); err != nil {
 		t.Fatalf("seed synthetic write-scoped API key: %v", err)
 	}
