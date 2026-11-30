@@ -2,6 +2,7 @@
 package lifecycle
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -2601,6 +2602,56 @@ func TestCreateIssuerSubjectKeyIdentifier(t *testing.T) {
 				KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 				ExtraExtensions:       tt.extensions,
 			})
+
+			if tt.withoutAutomaticSKI || tt.wantValid {
+				block, rest := pem.Decode([]byte(certificatePEM))
+				if block == nil || block.Type != "CERTIFICATE" ||
+					!strings.HasPrefix(certificatePEM, "-----BEGIN CERTIFICATE-----\n") ||
+					strings.Count(certificatePEM, "-----BEGIN ") != 1 {
+					t.Fatal("fixture precondition: expected a certificate PEM block at the start")
+				}
+				if len(rest) != 0 {
+					t.Fatalf("fixture precondition: %d trailing bytes after certificate PEM", len(rest))
+				}
+				cert, err := x509.ParseCertificate(block.Bytes)
+				if err != nil {
+					t.Fatalf("fixture precondition: parse X.509 certificate: %v", err)
+				}
+				if !cert.BasicConstraintsValid || !cert.IsCA {
+					t.Fatal("fixture precondition: expected valid CA basic constraints")
+				}
+				const signingUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+				if cert.KeyUsage&signingUsage != signingUsage {
+					t.Fatalf("fixture precondition: key usage %v lacks certificate or CRL signing", cert.KeyUsage)
+				}
+				if !bytes.Equal(cert.RawSubject, cert.RawIssuer) {
+					t.Fatal("fixture precondition: certificate is not self-issued")
+				}
+				if err := cert.CheckSignatureFrom(cert); err != nil {
+					t.Fatalf("fixture precondition: verify self-signature: %v", err)
+				}
+				fixtureDate := time.Date(2026, time.January, 2, 0, 0, 0, 0, time.UTC)
+				if fixtureDate.Before(cert.NotBefore) || fixtureDate.After(cert.NotAfter) {
+					t.Fatalf("fixture precondition: %v outside certificate validity [%v, %v]", fixtureDate, cert.NotBefore, cert.NotAfter)
+				}
+
+				var rawSKI []byte
+				skiCount := 0
+				for _, extension := range cert.Extensions {
+					if extension.Id.Equal(skiOID) {
+						skiCount++
+						rawSKI = extension.Value
+					}
+				}
+				if tt.wantValid {
+					if skiCount != 1 || !bytes.Equal(rawSKI, validSKI.Value) ||
+						!bytes.Equal(cert.SubjectKeyId, []byte{0x01, 0x02, 0x03}) {
+						t.Fatalf("fixture precondition: SKI extension count = %d, DER = %x, parsed = %x; want one custom SKI of 010203", skiCount, rawSKI, cert.SubjectKeyId)
+					}
+				} else if skiCount != 0 || len(cert.SubjectKeyId) != 0 {
+					t.Fatalf("fixture precondition: SKI extension count = %d, parsed = %x; want no SKI", skiCount, cert.SubjectKeyId)
+				}
+			}
 
 			issuer, err := service.CreateIssuer(ctx, "admin", CreateIssuerRequest{
 				Name:           "test-ca",
