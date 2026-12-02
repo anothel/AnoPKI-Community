@@ -315,17 +315,28 @@ jobs:
           python-version: "3.x"
       - run: python scripts/test_verify_postgres_multi_node_failover.py
       - name: Run PostgreSQL multi-node failover drill
-        run: >-
-          python scripts/verify-postgres-multi-node-failover.py
-          --out-dir .tmp/postgres-multi-node-failover-evidence/ci
-          --commit "${GITHUB_SHA}"
+        id: postgres-failover
+        run: |
+          if [[ ! "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ || ! "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Invalid PostgreSQL failover evidence run or attempt ID" >&2
+            exit 1
+          fi
+          attempt_dir="$RUNNER_TEMP/postgres-multi-node-failover-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if ! mkdir -m 700 -- "$attempt_dir" 2>/dev/null; then
+            echo "Could not claim a new PostgreSQL failover evidence attempt directory" >&2
+            exit 1
+          fi
+          echo "evidence_dir=$attempt_dir/evidence" >> "$GITHUB_OUTPUT"
+          python scripts/verify-postgres-multi-node-failover.py \
+            --out-dir "$attempt_dir/evidence" \
+            --commit "${GITHUB_SHA}"
         env:
           ANOPKI_POSTGRES_FAILOVER_DSN: postgres://anopki:anopki@localhost:5432/anopki_failover?sslmode=disable
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.postgres-failover.outputs.evidence_dir != ''
         with:
           name: anopki-postgres-multi-node-failover-verification
-          path: .tmp/postgres-multi-node-failover-evidence/ci/
+          path: ${{ steps.postgres-failover.outputs.evidence_dir }}/
           if-no-files-found: error
 
   secret-baseline:
