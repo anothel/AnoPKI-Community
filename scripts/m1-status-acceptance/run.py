@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+
 """Independent DER and publication evidence checks for PKI-STATUS-17."""
 
 import base64
 import binascii
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import new as digest_for, sha256
@@ -14,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import MappingProxyType
 
 
 BASE = "233dd24cf5191bc5a799e5b5e5c160ad188f220b"
@@ -123,6 +127,10 @@ def aligned_bits(item):
     return value
 
 
+def has_timezone(value):
+    return isinstance(value, datetime) and value.utcoffset() is not None
+
+
 def asn1_time(item, *, generalized_only=False):
     if item.tag == 0x17 and not generalized_only:
         require(re.fullmatch(rb"[0-9]{12}Z", item.value), "invalid UTCTime")
@@ -217,7 +225,7 @@ class Issuer:
     not_after: datetime
 
     def check_time(self, at):
-        require(at.utcoffset() is not None and self.not_before <= at < self.not_after,
+        require(has_timezone(at) and self.not_before <= at < self.not_after,
                 "issuer outside validity period")
 
 
@@ -360,6 +368,7 @@ class OCSPExpectation:
     serial: int
     status: str
     nonce: bytes | None
+    request_started_at: datetime
     observed_at: datetime
     revocation: tuple[datetime, int | None] | None = None
 
@@ -417,11 +426,14 @@ def verify_ocsp(request_der, response_der, issuer, expected):
     single.finish()
     require(read_nonce(fields, 0xa1) == nonce, "OCSP response nonce differs")
     fields.finish()
-    now = expected.observed_at
+    start, now = expected.request_started_at, expected.observed_at
+    require(has_timezone(start) and has_timezone(now) and start <= now,
+            "invalid OCSP request and response observation times")
     issuer.check_time(now)
     issuer.check_time(this_update)
     issuer.check_time(produced)
-    require(this_update <= produced <= now + OCSP_CLOCK_SKEW and this_update <= now < next_update
+    require(start - OCSP_CLOCK_SKEW <= this_update <= produced <= now + OCSP_CLOCK_SKEW
+            and this_update <= now < next_update
             and produced < next_update and next_update - this_update == OCSP_WINDOW, "OCSP freshness failed")
     if status == "revoked":
         require(when <= this_update, "OCSP revocation is in the future")
@@ -435,20 +447,52 @@ class Scope:
     distribution_point: str
 
 
-def verify_issuer_matrix(issuers):
-    """Require the three genuinely distinct issuer identities for S1/S6/S7."""
-    scopes = list(issuers)
-    members = list(issuers.values())
-    require(len(members) == 3 and all(s.issuer_id and s.distribution_point for s in scopes),
-            "expected three issuer/distribution-point scopes")
-    require(len({s.issuer_id for s in scopes}) == len({s.distribution_point for s in scopes}) == 3
-            and len({i.spki for i in members}) == 3, "issuers, keys and distribution points must be distinct")
-    require(len({i.subject for i in members}) == 1 and len({i.ski for i in members}) == 2,
-            "expected same issuer names and a pair of colliding SKIs")
+@dataclass(frozen=True)
+class IssuerPin:
+    scope: Scope
+    certificate_sha256: str
+    spki_sha256: str
+    ski: bytes
+
+
+class IssuerRegistry:
+    """Verify the independent A/B/C pins against the captured certificates."""
+
+    def __init__(self, pins, certificates, observed_at):
+        require(pins.keys() == certificates.keys() == {"A", "B", "C"},
+                "expected named issuer slots A (S1), B (S6) and C (S7)")
+        scopes = [pins[label].scope for label in "ABC"]
+        require(all(scope.issuer_id and scope.distribution_point for scope in scopes),
+                "missing pinned issuer ID or distribution point")
+        require(len({s.issuer_id for s in scopes}) == len({s.distribution_point for s in scopes}) == 3,
+                "pinned issuers and distribution points must be distinct")
+
+        issuers = {}
+        for label in "ABC":
+            pin = pins[label]
+            issuer = verify_issuer(certificates[label], pin.certificate_sha256, pin.ski, observed_at)
+            require(sha256(issuer.spki).hexdigest() == pin.spki_sha256, "issuer SPKI digest differs")
+            issuers[label] = issuer
+        a, b, c = (issuers[label] for label in "ABC")
+        require(len({a.spki, b.spki, c.spki}) == 3, "issuer public keys must be distinct")
+        require(a.subject == b.subject == c.subject, "expected the same DN for A, B and C")
+        require(a.ski == c.ski != b.ski, "A and C must share an SKI distinct from B")
+        self._by_id = MappingProxyType({
+            pins[label].scope.issuer_id: (pins[label].scope.distribution_point, issuers[label])
+            for label in "ABC"
+        })
+
+    def resolve(self, scope):
+        entry = self._by_id.get(scope.issuer_id)
+        require(entry is not None, "issuer ID is not pinned")
+        distribution_point, issuer = entry
+        require(scope.distribution_point == distribution_point, "distribution point differs from issuer pin")
+        return issuer
 
 
 @dataclass(frozen=True)
 class OCSPExchange:
+    scope: Scope
     http_status: int
     content_type: str
     request_der: bytes
@@ -459,7 +503,9 @@ def media_type(content_type):
     return content_type.split(";", 1)[0].strip().lower()
 
 
-def verify_ocsp_exchange(exchange, issuer, expected):
+def verify_ocsp_exchange(exchange, scope, registry, expected):
+    issuer = registry.resolve(scope)
+    require(exchange.scope == scope, "OCSP exchange scope differs")
     require(exchange.http_status == 200 and media_type(exchange.content_type) == "application/ocsp-response",
             "expected an HTTP 200 OCSP response")
     return verify_ocsp(exchange.request_der, exchange.response_der, issuer, expected)
@@ -478,19 +524,23 @@ class Snapshot:
     """Independent SQL rows/audit IDs and the matching issuer+DP GET response."""
 
     rows: tuple[Publication, ...]
-    audit_ids: frozenset[str]
+    audit_ids: tuple[str, ...]
+    readback_scope: Scope
     readback_status: int
     artifact: bytes | None
 
     def validate(self, scope):
         require(scope.issuer_id and scope.distribution_point, "missing publication scope")
+        require(self.readback_scope == scope, "CRL GET readback scope differs")
         ordered = sorted(self.rows, key=lambda row: row.number)
         require(all(row.scope == scope and row.publication_id and row.artifact for row in ordered),
                 "publication snapshot scope or artifact differs")
         require([row.number for row in ordered] == list(range(1, len(ordered) + 1)),
                 "publication numbers are not consecutive in this scope")
-        require(len(self.audit_ids) == len(ordered)
-                and self.audit_ids == {row.publication_id for row in ordered}, "publication audit differs")
+        published = Counter(row.publication_id for row in ordered)
+        require(len(published) == len(ordered), "duplicate publication ID")
+        require(isinstance(self.audit_ids, tuple), "publication audit input must preserve event multiplicity")
+        require(Counter(self.audit_ids) == published, "publication audit event multiplicity differs")
         if not ordered:
             require(self.readback_status == 404 and self.artifact is None, "unexpected initial CRL readback")
             return None
@@ -500,7 +550,8 @@ class Snapshot:
         return latest
 
 
-def verify_publication(http_status, post, scope, before, after, issuer, expected, observed_at):
+def verify_publication(http_status, post, scope, before, after, registry, expected, observed_at):
+    issuer = registry.resolve(scope)
     require(http_status == 201, "CRL publish did not return HTTP 201")
     require(post.scope == scope, "CRL POST publication scope differs")
     before.validate(scope)
@@ -520,16 +571,34 @@ class FailedAttempt:
     signed_candidate: bytes | None = None
 
 
-def verify_failure(attempt, stage, scope, before, after, issuer, prior, expected, observed_at):
-    """Check an observed S8/S9 failure, including an uncommitted S9 signature."""
+@dataclass(frozen=True)
+class FailureObservation:
+    attempt: FailedAttempt
+    stage: str
+    scope: Scope
+    before: Snapshot
+    after: Snapshot
+    prior: CRLExpectation
+    expected: CRLExpectation
+    observed_at: datetime
+
+
+def verify_failure(failure, registry):
+    """Verify the failure predicate, without awarding case-level credit."""
+    issuer = registry.resolve(failure.scope)
+    attempt, stage = failure.attempt, failure.stage
+    before, after = failure.before, failure.after
     require(stage in ("key_mismatch", "publication_insert"), "unsupported failure stage")
-    previous = before.validate(scope)
-    require(previous is not None and previous.number == prior.number, "prior publication is missing")
-    verify_crl(previous.artifact, issuer, prior, observed_at)
+    previous = before.validate(failure.scope)
+    after.validate(failure.scope)
+    require(previous is not None and previous.number == failure.prior.number, "prior publication is missing")
+    verify_crl(previous.artifact, issuer, failure.prior, failure.observed_at)
     require(400 <= attempt.http_status < 600 and attempt.returned_artifact is None,
             "failed publication returned successful status or an artifact")
-    require(before == after, "publication, audit or readback changed on failure")
-    require(expected.number == prior.number + 1, "failed attempt expected the wrong scoped CRL number")
+    require(set(before.rows) == set(after.rows) and Counter(before.audit_ids) == Counter(after.audit_ids)
+            and before.readback_status == after.readback_status and before.artifact == after.artifact,
+            "publication, audit or readback changed on failure")
+    require(failure.expected.number == failure.prior.number + 1, "failed attempt expected the wrong scoped CRL number")
     if stage == "key_mismatch":
         require(attempt.signed_candidate is None, "wrong-key attempt returned signed output")
     if attempt.observed_stage != stage:
@@ -538,9 +607,53 @@ def verify_failure(attempt, stage, scope, before, after, issuer, prior, expected
         require(attempt.http_status == 500, "publication failure did not return HTTP 500")
         if attempt.signed_candidate is None:
             return "INCONCLUSIVE"
-        verify_crl(attempt.signed_candidate, issuer, expected, observed_at)
+        verify_crl(attempt.signed_candidate, issuer, failure.expected, failure.observed_at)
     else:
         require(attempt.http_status == 502, "wrong-key signing did not return HTTP 502")
+    return "PREDICATE_PASS"
+
+
+@dataclass(frozen=True)
+class RecoveryObservation:
+    http_status: int
+    publication: Publication
+    snapshot: Snapshot
+    expected: CRLExpectation
+    observed_at: datetime
+    ocsp: tuple[tuple[OCSPExchange, OCSPExpectation], ...]
+
+
+def verify_failure_case(failure, registry, recovery=None, *, cleanup_verified=None):
+    """Require independently observed publication, OCSP and cleanup for a case verdict."""
+    predicate = verify_failure(failure, registry)
+    require(cleanup_verified is not False, "case cleanup failed")
+    if predicate != "PREDICATE_PASS" or recovery is None:
+        return "INCONCLUSIVE"
+
+    recovered_crl = recovery.expected
+    require(has_timezone(recovery.observed_at) and recovery.observed_at > failure.observed_at
+            and has_timezone(recovered_crl.this_update)
+            and recovered_crl.this_update > failure.observed_at, "recovery publication did not follow the failure")
+    require(recovered_crl.number == failure.expected.number
+            and recovered_crl.revocations == failure.expected.revocations,
+            "recovery CRL number or expected revocations differ")
+    verify_publication(recovery.http_status, recovery.publication, failure.scope, failure.after,
+                       recovery.snapshot, registry, recovered_crl, recovery.observed_at)
+
+    statuses, serials = set(), set()
+    for exchange, expected in recovery.ocsp:
+        require(expected.status in ("good", "revoked", "unknown") and expected.status not in statuses
+                and expected.serial not in serials, "recovery OCSP statuses or serials are ambiguous")
+        require(has_timezone(expected.request_started_at) and expected.request_started_at >= recovery.observed_at,
+                "OCSP request was not made after recovery publication")
+        require((expected.serial in recovered_crl.revocations) == (expected.status == "revoked")
+                and expected.revocation == recovered_crl.revocations.get(expected.serial),
+                "recovery OCSP expectation differs from scoped CRL revocations")
+        verify_ocsp_exchange(exchange, failure.scope, registry, expected)
+        statuses.add(expected.status)
+        serials.add(expected.serial)
+    if statuses != {"good", "revoked", "unknown"} or cleanup_verified is not True:
+        return "INCONCLUSIVE"
     return "PASS"
 
 

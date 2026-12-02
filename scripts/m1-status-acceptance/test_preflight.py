@@ -1,6 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+
 """Offline preflight. Synthetic DER signatures are placeholders."""
 
 import base64
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha1, sha256
 import io
@@ -15,6 +18,7 @@ import run
 
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+STARTED = NOW - timedelta(seconds=10)
 ISSUED = NOW - timedelta(seconds=5)
 EXPIRES = ISSUED + timedelta(hours=1)
 REVOKED = NOW - timedelta(minutes=2)
@@ -32,6 +36,9 @@ OTHER_KEY = bytes.fromhex(
     "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
     "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
 )
+# Negate the RFC vector's public point for a third distinct P-256 key.
+P256_PRIME = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+THIRD_KEY = KEY[:33] + (P256_PRIME - int.from_bytes(KEY[33:], "big")).to_bytes(32, "big")
 SIGNATURE = bytes.fromhex("3006020101020101")
 AKI = "551d23"
 SKI_OID = "551d0e"
@@ -97,9 +104,9 @@ def certificate(*, key=KEY, name=None, ski=SKI, extensions=None):
 
 
 def crl(*, name=None, extensions=None, crl_number=2, serials=(7,), this_update=ISSUED,
-        next_update=EXPIRES, outer_algorithm=ALGORITHM):
+        next_update=EXPIRES, outer_algorithm=ALGORITHM, ski=SKI):
     if extensions is None:
-        extensions = [extension(NUMBER, number(crl_number)), extension(AKI, seq(tlv(0x80, SKI)))]
+        extensions = [extension(NUMBER, number(crl_number)), extension(AKI, seq(tlv(0x80, ski)))]
     entries = [seq(number(serial), at(REVOKED), seq(extension(REASON, number(4, 0x0A))))
                for serial in serials]
     return signed(seq(
@@ -148,6 +155,16 @@ def response(*, status="good", identity=None, nonce=NONCE, this_update=ISSUED,
 def load_issuer(data=None, ski=SKI):
     data = certificate() if data is None else data
     return run.verify_issuer(data, sha256(data).hexdigest(), ski, NOW)
+
+
+def registry_inputs(*, skis=(SKI, b"other", SKI)):
+    pins, certificates = {}, {}
+    for label, key, ski in zip("ABC", (KEY, OTHER_KEY, THIRD_KEY), skis, strict=True):
+        scope = run.Scope(f"issuer-{label}", f"distribution-{label}")
+        certificates[label] = certificate(key=key, ski=ski)
+        pins[label] = run.IssuerPin(scope, sha256(certificates[label]).hexdigest(),
+                                  sha256(spki(key)).hexdigest(), ski)
+    return pins, certificates
 
 
 class GateTests(unittest.TestCase):
@@ -203,7 +220,7 @@ class OpenSSLSignatureTests(unittest.TestCase):
         with self.assertRaisesRegex(run.VerificationError, "signature"):
             run.verify_crl(crl(), issuer, expectation, NOW)
         with self.assertRaisesRegex(run.VerificationError, "signature"):
-            run.verify_ocsp(request(), response(), issuer, run.OCSPExpectation(7, "good", NONCE, NOW))
+            run.verify_ocsp(request(), response(), issuer, run.OCSPExpectation(7, "good", NONCE, STARTED, NOW))
 
 
 class ArtifactTests(unittest.TestCase):
@@ -223,24 +240,30 @@ class ArtifactTests(unittest.TestCase):
             with self.subTest(extensions=extensions), self.assertRaises(run.VerificationError):
                 load_issuer(certificate(extensions=extensions))
 
-    def test_same_dn_and_colliding_ski_are_separate_signatures(self):
-        b = load_issuer(certificate(key=OTHER_KEY, ski=b"other"), b"other")
-        # Same DN and SKI, distinct key. Substitute the RFC vector's negated public point.
-        prime = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
-        c_key = KEY[:33] + (prime - int.from_bytes(KEY[33:], "big")).to_bytes(32, "big")
-        c = load_issuer(certificate(key=c_key))
-        run.verify_issuer_matrix({
-            run.Scope("A", "a"): self.issuer, run.Scope("B", "b"): b, run.Scope("C", "c"): c,
-        })
-        for wrong in (b, c):
-            with self.subTest(wrong=wrong.ski), self.assertRaises(run.VerificationError):
-                self.crypto.side_effect = lambda public_key, *_: public_key == self.issuer.spki
-                run.verify_crl(crl(), wrong, self.expected, NOW)
+    def test_named_ski_collision_requires_a_and_c(self):
+        pins, certificates = registry_inputs()
+        registry = run.IssuerRegistry(pins, certificates, NOW)
+        for label, key in zip("ABC", (KEY, OTHER_KEY, THIRD_KEY), strict=True):
+            self.assertEqual(registry.resolve(pins[label].scope).spki, spki(key))
+        for skis in ((b"other", SKI, SKI), (SKI, SKI, b"other")):
+            with self.subTest(skis=skis), self.assertRaisesRegex(run.VerificationError, "A and C"):
+                run.IssuerRegistry(*registry_inputs(skis=skis), NOW)
+
+    def test_issuer_registry_checks_pins_and_distinct_scopes(self):
+        pins, certificates = registry_inputs()
+        for pin, message in (
+            (replace(pins["A"], certificate_sha256="0" * 64), "digest"),
+            (replace(pins["A"], spki_sha256=pins["C"].spki_sha256), "SPKI"),
+            (replace(pins["A"], ski=b"wrong"), "SKI"),
+            (replace(pins["A"], scope=pins["C"].scope), "distinct"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(run.VerificationError, message):
+                run.IssuerRegistry(pins | {"A": pin}, certificates, NOW)
         with self.assertRaisesRegex(run.VerificationError, "distinct"):
-            run.verify_issuer_matrix({
-                run.Scope("A", "a"): self.issuer, run.Scope("B", "b"): b,
-                run.Scope("C", "c"): self.issuer,
-            })
+            run.IssuerRegistry(pins | {"C": replace(pins["A"], scope=pins["C"].scope)},
+                               certificates | {"C": certificates["A"]}, NOW)
+        with self.assertRaisesRegex(run.VerificationError, "digest"):
+            run.IssuerRegistry(pins, certificates | {"A": certificates["C"]}, NOW)
 
     def test_crl_binds_exact_signed_bytes_and_issuer_key(self):
         raw = crl()
@@ -286,17 +309,17 @@ class ArtifactTests(unittest.TestCase):
         for serial, status in ((7, "good"), (7, "revoked"), (99, "unknown")):
             with self.subTest(status=status):
                 identity = cert_id(serial, oid=SHA256)
-                expected = run.OCSPExpectation(serial, status, NONCE, NOW,
+                expected = run.OCSPExpectation(serial, status, NONCE, STARTED, NOW,
                                                (REVOKED, 4) if status == "revoked" else None)
                 raw = response(status=status, identity=identity)
                 self.assertEqual(run.verify_ocsp(request(identity=identity), raw, self.issuer, expected),
                                  sha256(raw).hexdigest())
                 self.assertEqual(self.crypto.call_args.args[0], spki(KEY))
         run.verify_ocsp(request(nonce=None), response(nonce=None), self.issuer,
-                        run.OCSPExpectation(7, "good", None, NOW))
+                        run.OCSPExpectation(7, "good", None, STARTED, NOW))
 
     def test_ocsp_rejects_wrong_certid_even_when_request_and_response_agree(self):
-        expected = run.OCSPExpectation(7, "good", NONCE, NOW)
+        expected = run.OCSPExpectation(7, "good", NONCE, STARTED, NOW)
         for identity in (cert_id(8), cert_id(key=OTHER_KEY), cert_id(name_hash=b"x" * 20)):
             with self.subTest(identity=identity), self.assertRaisesRegex(run.VerificationError, "CertID"):
                 run.verify_ocsp(request(identity=identity), response(identity=identity), self.issuer, expected)
@@ -304,7 +327,7 @@ class ArtifactTests(unittest.TestCase):
             run.verify_ocsp(request(), response(identity=cert_id(oid=SHA256)), self.issuer, expected)
 
     def test_ocsp_rejects_status_nonce_responder_or_freshness_mismatch(self):
-        expected = run.OCSPExpectation(7, "good", NONCE, NOW)
+        expected = run.OCSPExpectation(7, "good", NONCE, STARTED, NOW)
         for raw in (response(status="unknown"), response(nonce=b"different"), response(nonce=None),
                     response(embedded=certificate(key=OTHER_KEY)), response(responder=tlv(0xA1, dn(b"wrong"))),
                     response(produced_at=ISSUED - timedelta(seconds=1)),
@@ -315,86 +338,214 @@ class ArtifactTests(unittest.TestCase):
                 run.verify_ocsp(request(), raw, self.issuer, expected)
         with self.assertRaisesRegex(run.VerificationError, "revocation"):
             run.verify_ocsp(request(), response(status="revoked", reason=1), self.issuer,
-                            run.OCSPExpectation(7, "revoked", NONCE, NOW, (REVOKED, 4)))
+                            run.OCSPExpectation(7, "revoked", NONCE, STARTED, NOW, (REVOKED, 4)))
 
-    def test_ocsp_http_metadata_cannot_substitute_for_der_or_vice_versa(self):
-        expected = run.OCSPExpectation(7, "good", NONCE, NOW)
+    def test_request_freshness_rejects_stale_but_valid_no_nonce(self):
+        old = NOW - timedelta(minutes=30)
+        raw = response(nonce=None, this_update=old, produced_at=old + timedelta(seconds=1),
+                       next_update=old + timedelta(hours=1))
+        expected = run.OCSPExpectation(7, "good", None, STARTED, NOW)
+        original = replace(expected, request_started_at=old, observed_at=old + timedelta(seconds=2))
+        self.assertEqual(run.verify_ocsp(request(nonce=None), raw, self.issuer, original),
+                         sha256(raw).hexdigest())
+        with self.assertRaisesRegex(run.VerificationError, "freshness"):
+            run.verify_ocsp(request(nonce=None), raw, self.issuer, expected)
+
+    def test_request_freshness_boundaries(self):
+        expected = run.OCSPExpectation(7, "good", None, STARTED, NOW)
+        boundary = STARTED - timedelta(seconds=5)
+        for issued in (ISSUED, boundary):
+            raw = response(nonce=None, this_update=issued, produced_at=issued + timedelta(seconds=1),
+                           next_update=issued + timedelta(hours=1))
+            self.assertEqual(run.verify_ocsp(request(nonce=None), raw, self.issuer, expected),
+                             sha256(raw).hexdigest())
+        for issued, produced in ((boundary - timedelta(seconds=1), boundary),
+                                 (ISSUED, NOW + timedelta(seconds=6))):
+            raw = response(nonce=None, this_update=issued, produced_at=produced,
+                           next_update=issued + timedelta(hours=1))
+            with self.subTest(issued=issued, produced=produced), self.assertRaisesRegex(
+                    run.VerificationError, "freshness"):
+                run.verify_ocsp(request(nonce=None), raw, self.issuer, expected)
+        for start, receipt in ((NOW + timedelta(seconds=1), NOW), (None, NOW),
+                               (STARTED.replace(tzinfo=None), NOW), (STARTED, NOW.replace(tzinfo=None))):
+            with self.subTest(start=start, receipt=receipt), self.assertRaisesRegex(
+                    run.VerificationError, "observation times"):
+                run.verify_ocsp(request(nonce=None), response(nonce=None), self.issuer,
+                                replace(expected, request_started_at=start, observed_at=receipt))
+
+    def test_ocsp_exchange_binds_issuer_and_distribution_point(self):
+        pins, certificates = registry_inputs()
+        registry = run.IssuerRegistry(pins, certificates, NOW)
+        scope = pins["A"].scope
+        expected = run.OCSPExpectation(7, "good", NONCE, STARTED, NOW)
         raw = response()
-        exchange = run.OCSPExchange(200, "application/ocsp-response", request(), raw)
-        self.assertEqual(run.verify_ocsp_exchange(exchange, self.issuer, expected), sha256(raw).hexdigest())
-        for http_status, content_type in ((502, "application/ocsp-response"), (200, "application/json")):
-            with self.subTest(http_status=http_status), self.assertRaises(run.VerificationError):
-                run.verify_ocsp_exchange(run.OCSPExchange(http_status, content_type, request(), raw),
-                                         self.issuer, expected)
+        exchange = run.OCSPExchange(scope, 200, "application/ocsp-response", request(), raw)
+        self.assertEqual(run.verify_ocsp_exchange(exchange, scope, registry, expected), sha256(raw).hexdigest())
+        for bad in (replace(exchange, http_status=502), replace(exchange, content_type="application/json"),
+                    replace(exchange, scope=pins["C"].scope)):
+            with self.subTest(bad=bad), self.assertRaises(run.VerificationError):
+                run.verify_ocsp_exchange(bad, scope, registry, expected)
+        for label, key in (("B", OTHER_KEY), ("C", THIRD_KEY)):
+            other = pins[label].scope
+            identity = cert_id(key=key)
+            other_response = response(identity=identity, embedded=certificates[label])
+            self.assertEqual(run.verify_ocsp_exchange(
+                replace(exchange, scope=other, request_der=request(identity=identity), response_der=other_response),
+                other, registry, expected,
+            ), sha256(other_response).hexdigest())
+            with self.assertRaisesRegex(run.VerificationError, "CertID"):
+                run.verify_ocsp_exchange(replace(exchange, scope=other), other, registry, expected)
+        swapped = run.Scope(scope.issuer_id, pins["C"].scope.distribution_point)
+        with self.assertRaisesRegex(run.VerificationError, "distribution point"):
+            run.verify_ocsp_exchange(replace(exchange, scope=swapped), swapped, registry, expected)
 
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(run, "verify_signature", return_value=True))
-        self.issuer = load_issuer()
-        self.scope = run.Scope("issuer-A", "distribution-A")
+        self.crypto = self.enterContext(patch.object(run, "verify_signature", return_value=True))
+        self.pins, certificates = registry_inputs()
+        self.registry = run.IssuerRegistry(self.pins, certificates, NOW)
+        self.scope = self.pins["A"].scope
         self.first = run.Publication("p1", self.scope, 1, crl(crl_number=1, serials=()))
         self.second = run.Publication("p2", self.scope, 2, crl())
-        self.before = run.Snapshot((self.first,), frozenset({"p1"}), 200, self.first.artifact)
-        self.recovered = run.Snapshot((self.first, self.second), frozenset({"p1", "p2"}), 200, self.second.artifact)
+        self.before = run.Snapshot((self.first,), ("p1",), self.scope, 200, self.first.artifact)
+        self.after = run.Snapshot((self.first, self.second), ("p1", "p2"), self.scope, 200, self.second.artifact)
         self.expected = run.CRLExpectation(2, ISSUED, EXPIRES, {7: (REVOKED, 4)})
         self.prior = run.CRLExpectation(1, ISSUED, EXPIRES, {})
+        self.failure = run.FailureObservation(run.FailedAttempt(502, None, "key_mismatch"), "key_mismatch",
+                                              self.scope, self.before, self.before, self.prior, self.expected, NOW)
+
+    def verify_publication(self, post, observed):
+        return run.verify_publication(201, post, self.scope, self.before, observed, self.registry,
+                                      self.expected, NOW)
 
     def test_publication_must_match_post_get_and_committed_row(self):
-        self.assertEqual(run.verify_publication(201, self.second, self.scope, self.before, self.recovered,
-                                                self.issuer, self.expected, NOW),
-                         sha256(crl()).hexdigest())
+        self.assertEqual(self.verify_publication(self.second, self.after), sha256(crl()).hexdigest())
         for post, observed in (
             (self.second, self.before),
-            (self.second, run.Snapshot(self.recovered.rows, frozenset({"p1"}), 200, crl())),
-            (self.second, run.Snapshot(self.recovered.rows, self.recovered.audit_ids, 200, self.first.artifact)),
-            (run.Publication("p2", run.Scope("issuer-A", "wrong"), 2, crl()), self.recovered),
+            (self.second, replace(self.after, audit_ids=("p1",))),
+            (self.second, replace(self.after, artifact=self.first.artifact)),
+            (self.second, replace(self.after, readback_scope=self.pins["C"].scope)),
+            (replace(self.second, scope=self.pins["C"].scope), self.after),
         ):
             with self.subTest(post=post, observed=observed), self.assertRaises(run.VerificationError):
-                run.verify_publication(201, post, self.scope, self.before, observed, self.issuer,
-                                       self.expected, NOW)
+                self.verify_publication(post, observed)
 
     def test_first_publication_starts_scoped_number_at_one(self):
-        empty = run.Snapshot((), frozenset(), 404, None)
-        for scope in (self.scope, run.Scope("issuer-A", "alternate"), run.Scope("issuer-B", "distribution-B")):
+        for label, key in (("A", KEY), ("B", OTHER_KEY), ("C", THIRD_KEY)):
+            with self.subTest(label=label):
+                pin = self.pins[label]
+                self.crypto.side_effect = lambda public_key, *_: public_key == spki(key)
+                empty = run.Snapshot((), (), pin.scope, 404, None)
+                raw = crl(crl_number=1, serials=(), ski=pin.ski)
+                first = replace(self.first, scope=pin.scope, artifact=raw)
+                observed = run.Snapshot((first,), ("p1",), pin.scope, 200, raw)
+                self.assertEqual(run.verify_publication(201, first, pin.scope, empty, observed,
+                                                        self.registry, self.prior, NOW), sha256(raw).hexdigest())
+
+    def test_consistently_mislabeled_publication_and_failure_are_rejected(self):
+        self.crypto.side_effect = lambda public_key, *_: public_key == spki(KEY)
+        for scope, message in (
+            (self.pins["B"].scope, "AKI"),
+            (self.pins["C"].scope, "signature"),
+            (run.Scope("issuer-A", "distribution-C"), "distribution point"),
+            (run.Scope("unregistered", "distribution-A"), "issuer ID"),
+        ):
             with self.subTest(scope=scope):
-                first = run.Publication("p1", scope, 1, self.first.artifact)
-                observed = run.Snapshot((first,), frozenset({"p1"}), 200, first.artifact)
-                run.verify_publication(201, first, scope, empty, observed, self.issuer, self.prior, NOW)
-        with self.assertRaisesRegex(run.VerificationError, "scope"):
-            run.verify_publication(201, self.second, run.Scope("issuer-B", "distribution-A"),
-                                   self.before, self.recovered, self.issuer, self.expected, NOW)
+                first = replace(self.first, scope=scope)
+                old = replace(self.before, rows=(first,), readback_scope=scope)
+                empty = run.Snapshot((), (), scope, 404, None)
+                with self.assertRaisesRegex(run.VerificationError, message):
+                    run.verify_publication(201, first, scope, empty, old, self.registry, self.prior, NOW)
+                with self.assertRaisesRegex(run.VerificationError, message):
+                    run.verify_failure(replace(self.failure, scope=scope, before=old, after=old), self.registry)
+
+    def test_audit_multiplicity_rejects_duplicate_or_missing_events(self):
+        self.assertEqual(self.verify_publication(self.second, self.after), sha256(crl()).hexdigest())
+        reverse = replace(self.after, audit_ids=("p2", "p1"))
+        self.assertEqual(self.verify_publication(self.second, reverse), sha256(crl()).hexdigest())
+        for audit_ids in (("p1", "p1", "p2"), ("p1", "p2", "p2"), ("p1", "p1"), ("p1",),
+                          ("p1", "p2", "foreign"), frozenset({"p1", "p2"})):
+            with self.subTest(audit_ids=audit_ids), self.assertRaisesRegex(run.VerificationError, "audit"):
+                self.verify_publication(self.second, replace(self.after, audit_ids=audit_ids))
+        with self.assertRaisesRegex(run.VerificationError, "duplicate publication ID"):
+            duplicate_id = replace(self.second, publication_id="p1")
+            duplicate_rows = replace(self.after, rows=(self.first, duplicate_id), audit_ids=("p1", "p1"))
+            self.verify_publication(duplicate_id, duplicate_rows)
+
+    def test_failed_publication_rejects_duplicate_prior_audit(self):
+        self.assertEqual(run.verify_failure(self.failure, self.registry), "PREDICATE_PASS")
+        duplicate = replace(self.before, audit_ids=("p1", "p1"))
+        for before in (self.before, duplicate):
+            with self.subTest(before=before), self.assertRaisesRegex(run.VerificationError, "audit"):
+                run.verify_failure(replace(self.failure, before=before, after=duplicate), self.registry)
+
+    def test_failed_publication_ignores_audit_and_row_order(self):
+        before = self.after
+        reordered = replace(before, rows=before.rows[::-1], audit_ids=before.audit_ids[::-1])
+        checked = replace(self.failure, before=before, after=reordered, prior=self.expected,
+                          expected=replace(self.expected, number=3))
+        self.assertEqual(run.verify_failure(checked, self.registry), "PREDICATE_PASS")
 
     def test_negative_stages_require_no_phantom_and_independent_recovery(self):
-        wrong_key = run.FailedAttempt(502, None, "key_mismatch")
-        outage = run.FailedAttempt(500, None, "publication_insert", crl())
-        for attempt, stage in ((wrong_key, "key_mismatch"), (outage, "publication_insert")):
-            with self.subTest(stage=stage):
-                self.assertEqual(run.verify_failure(
-                    attempt, stage, self.scope, self.before, self.before, self.issuer,
-                    self.prior, self.expected, NOW,
+        next_issued = NOW + timedelta(seconds=10)
+        next_expiry = next_issued + timedelta(hours=1)
+        recovered = replace(self.second, artifact=crl(this_update=next_issued, next_update=next_expiry))
+        recovered_at = next_issued + timedelta(seconds=1)
+        snapshot = replace(self.after, rows=(self.first, recovered), artifact=recovered.artifact)
+        exchanges = []
+        for serial, status in ((7, "revoked"), (8, "good"), (99, "unknown")):
+            identity = cert_id(serial)
+            request_at = recovered_at + timedelta(seconds=1)
+            receipt = request_at + timedelta(seconds=1)
+            raw = response(status=status, identity=identity, this_update=request_at, produced_at=receipt,
+                           next_update=request_at + timedelta(hours=1))
+            exchange = run.OCSPExchange(self.scope, 200, "application/ocsp-response",
+                                        request(identity=identity), raw)
+            expected = run.OCSPExpectation(serial, status, NONCE, request_at, receipt,
+                                           (REVOKED, 4) if status == "revoked" else None)
+            exchanges.append((exchange, expected))
+        recovery = run.RecoveryObservation(201, recovered, snapshot,
+                                          replace(self.expected, this_update=next_issued, next_update=next_expiry),
+                                          recovered_at, tuple(exchanges))
+
+        for attempt in (self.failure.attempt, run.FailedAttempt(500, None, "publication_insert", crl())):
+            with self.subTest(stage=attempt.observed_stage):
+                failure = replace(self.failure, attempt=attempt, stage=attempt.observed_stage)
+                self.assertEqual(run.verify_failure(failure, self.registry), "PREDICATE_PASS")
+                self.assertEqual(run.verify_failure_case(failure, self.registry), "INCONCLUSIVE")
+                self.assertEqual(run.verify_failure_case(failure, self.registry, recovery), "INCONCLUSIVE")
+                self.assertEqual(run.verify_failure_case(
+                    failure, self.registry, replace(recovery, ocsp=recovery.ocsp[:2]), cleanup_verified=True,
+                ), "INCONCLUSIVE")
+                self.assertEqual(run.verify_failure_case(
+                    failure, self.registry, recovery, cleanup_verified=True,
                 ), "PASS")
-                run.verify_publication(201, self.second, self.scope, self.before, self.recovered,
-                                       self.issuer, self.expected, NOW)
+                with self.assertRaisesRegex(run.VerificationError, "cleanup"):
+                    run.verify_failure_case(failure, self.registry, recovery, cleanup_verified=False)
                 with self.assertRaisesRegex(run.VerificationError, "changed"):
-                    run.verify_failure(attempt, stage, self.scope, self.before, self.recovered,
-                                       self.issuer, self.prior, self.expected, NOW)
+                    run.verify_failure(replace(failure, after=self.after), self.registry)
+                with self.assertRaisesRegex(run.VerificationError, "after recovery publication"):
+                    exchange, expected = exchanges[0]
+                    early = replace(recovery, ocsp=((exchange, replace(expected, request_started_at=STARTED)),
+                                                    *recovery.ocsp[1:]))
+                    run.verify_failure_case(failure, self.registry, early, cleanup_verified=True)
+                with self.assertRaisesRegex(run.VerificationError, "readback|GET"):
+                    wrong = replace(recovery, snapshot=replace(recovery.snapshot, artifact=self.first.artifact))
+                    run.verify_failure_case(failure, self.registry, wrong, cleanup_verified=True)
 
     def test_missing_stage_is_inconclusive_and_success_artifact_is_failure(self):
         for stage in (None, "admission"):
             attempt = run.FailedAttempt(400, None, stage)
-            self.assertEqual(run.verify_failure(attempt, "key_mismatch", self.scope, self.before,
-                                                self.before, self.issuer, self.prior, self.expected, NOW),
+            self.assertEqual(run.verify_failure(replace(self.failure, attempt=attempt), self.registry),
                              "INCONCLUSIVE")
         for attempt in (run.FailedAttempt(200, None, "key_mismatch"),
                         run.FailedAttempt(502, crl(), "key_mismatch")):
             with self.subTest(attempt=attempt), self.assertRaisesRegex(run.VerificationError, "successful"):
-                run.verify_failure(attempt, "key_mismatch", self.scope, self.before, self.before,
-                                   self.issuer, self.prior, self.expected, NOW)
+                run.verify_failure(replace(self.failure, attempt=attempt), self.registry)
         missing_signed = run.FailedAttempt(500, None, "publication_insert")
-        self.assertEqual(run.verify_failure(missing_signed, "publication_insert", self.scope, self.before,
-                                            self.before, self.issuer, self.prior, self.expected, NOW),
-                         "INCONCLUSIVE")
+        self.assertEqual(run.verify_failure(replace(self.failure, attempt=missing_signed, stage="publication_insert"),
+                                            self.registry), "INCONCLUSIVE")
 
     def test_ocsp_outage_is_not_a_signed_unknown_or_good(self):
         run.verify_ocsp_failure(502, "application/json", None)

@@ -32,15 +32,30 @@ calls the real OpenSSL verification command on the public P-256/SHA-256
 `sample` vector from RFC 6979 Appendix A.2.5. It requires rejection with a
 different valid public key and altered data. It checks that the unsigned
 synthetic issuer, CRL and OCSP artifacts fail real verification and parses the
-repository's existing curated OCSP request. The suite generates no keys or
-signatures. [RFC 6979](https://www.rfc-editor.org/rfc/rfc6979.html#appendix-A.2.5)
+repository's existing curated OCSP request. The suite performs no signing
+or key generation. [RFC 6979](https://www.rfc-editor.org/rfc/rfc6979.html#appendix-A.2.5)
+
+**Signed fixture coverage is on hold.** The approved checkout has no
+provenance-verified, previously signed P-256 CA, CRL and direct-issuer OCSP
+fixture set compatible with this profile. The RFC vector exercises the
+signature primitive. Full-artifact positive cases use placeholder
+signatures and a test substitute for verification. Unmocked positive and
+negative coverage against a complete signed fixture set requires separate
+approval for immutable fixture bytes, their provenance and reuse rights,
+and their placement in the tests.
 
 ## Independent checks
 
-- `verify_issuer` pins the fixture certificate's expected DER SHA-256 and raw
-  SKI, checks its validity and CA/key usage, and verifies its self-signature.
-  `verify_issuer_matrix` requires three distinct issuer IDs, distribution
-  points, and keys, a shared subject name, and a pair with identical SKIs.
+- Build the `IssuerRegistry` with independent `IssuerPin` records for
+  S1/A, S6/B and S7/C and the separately captured certificates. Each pin
+  carries the issuer ID, approved distribution point, certificate DER and
+  SPKI SHA-256 digests, and raw SKI. The registry checks the certificate's
+  validity, CA/key usage and self-signature. It requires distinct issuer
+  IDs, distribution points and public keys, and the same DN for all three.
+  A and C must share an SKI that differs from B's. Use the independent
+  fixture pin to select the expected scope before inspecting an artifact.
+  The publication, failure and OCSP exchange checks resolve the issuer from
+  that scope through the registry.
 - `verify_crl` checks the raw issuer name and signature over the exact
   `TBSCertList` bytes using the pinned issuer key. It reads the original
   extension OIDs, rejects duplicates, and requires exactly one noncritical
@@ -54,25 +69,42 @@ signatures. [RFC 6979](https://www.rfc-editor.org/rfc/rfc6979.html#appendix-A.2.
   both hashes, and the expected serial in the request and single response.
   It verifies the response nonce, responder ID, exact embedded issuer,
   signature over the original `ResponseData`, status, revocation details,
-  and the service's one-hour freshness window. The verifier permits five
-  seconds of future clock skew for `producedAt`. SHA-1 is supported for
-  CertID and responder identification. The signatures use ECDSA/SHA-256.
+  and the service's one-hour freshness window. Supply independently
+  captured, timezone-aware request start and response receipt times. Both
+  `thisUpdate` and `producedAt` must fall between request start minus five
+  seconds and receipt plus five seconds, with the existing status validity
+  and issuer validity checks. This rejects old but still-valid responses
+  without a nonce. A replay within the timing window is still possible
+  without a nonce. The distribution point is part of the captured case
+  scope. The OCSP wire response binds the issuer via CertID and signature.
+  SHA-1 is supported for CertID and responder identification. Signatures
+  use ECDSA/SHA-256.
 - `verify_publication` requires an independently selected issuer and
   distribution point, HTTP 201, an exact POST/GET/committed artifact match,
   one new publication and its scoped success audit, and the next number
-  starting at 1. Feed independently read SQL rows and `crl.published` audit
-  publication IDs into `Snapshot`, in CRL-number order. The distribution
-  point is publication metadata in this API. The signed CRL proves issuer,
-  key, and content binding.
+  starting at 1. Feed independently read SQL rows, the actual GET request
+  scope, and a raw tuple of scoped `crl.published` resource IDs into
+  `Snapshot`. Keep one entry for every observed audit event, including
+  duplicates. Comparison is order-independent and requires exactly one
+  event per distinct publication ID. A collector that cannot preserve
+  multiplicity leaves the case `INCONCLUSIVE`. The distribution point is
+  publication metadata in this API. The signed CRL proves issuer, key and
+  content binding.
 - `verify_failure` first verifies the prior published CRL and requires the
   failed response to expose no artifact and leave independent publication,
   readback and audit observations unchanged. S8 needs sign-stage key mismatch
   evidence. S9 needs a reached insert failure and the independently verified
   uncommitted signer output for the expected next number. Missing stage or
-  signer-output evidence is `INCONCLUSIVE`. `verify_ocsp_failure` requires
-  an HTTP error without a status artifact, including a signed `unknown`.
-  Also run the positive publication and signed OCSP checks after recovery
-  before crediting the full case.
+  signer-output evidence is `INCONCLUSIVE`. A successful check yields
+  `PREDICATE_PASS`. `verify_failure_case` requires subsequent independently
+  verified publication at the next number, request-correlated signed
+  good/revoked/unknown OCSP after the recovery publication, and independently
+  verified cleanup before awarding case-level `PASS`. Missing recovery
+  or cleanup evidence is `INCONCLUSIVE`. Invalid evidence or failed cleanup
+  raises a verification error. Supply the cleanup disposition from the
+  approved collector and its independent receipt. `verify_ocsp_failure`
+  requires an HTTP error without a status artifact, including a signed
+  `unknown`.
 
 The oracle is specific to the fresh, self-signed P-256 CA fixture and direct
 issuer OCSP signer. It checks raw DER independently of AnoPKI's Core CLI,
