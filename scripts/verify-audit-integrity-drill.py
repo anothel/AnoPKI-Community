@@ -38,6 +38,7 @@ POSTGRES_TEST = (
     "github.com/anothel/anopki/service/internal/store",
     "TestPostgresIntegrationRepositoryParity/audit_integrity_chain",
 )
+POSTGRES_CHECK = "postgres-append-prune-parity"
 
 EXPECTED_CHECKS = (
     "canonical-hash-stability",
@@ -50,7 +51,7 @@ EXPECTED_CHECKS = (
     "legacy-backfill-before-unique-index",
     "integrity-api-reporting",
     "retention-prune-checkpoint",
-    "postgres-append-prune-parity",
+    POSTGRES_CHECK,
     "sensitive-evidence-exclusion",
 )
 
@@ -366,7 +367,7 @@ def run_drill(
         "legacy-backfill-before-unique-index": expected_baseline["TestAuditHashChainMigrationBackfillsLegacySQLiteRowsBeforeUniqueIndex"],
         "integrity-api-reporting": expected_baseline["TestGetAuditIntegrity"],
         "retention-prune-checkpoint": expected_baseline["TestPruneAuditEventsByRetentionCutoff"],
-        "postgres-append-prune-parity": postgres_status,
+        POSTGRES_CHECK: postgres_status,
         "sensitive-evidence-exclusion": "pass" if sensitive_evidence_passed else "fail",
     }
     evidence["checks"] = [
@@ -410,6 +411,9 @@ def validate_evidence(output_dir: Path) -> None:
         for key, value in evidence.items():
             if type(value) is not type(template[key]):
                 raise ValueError()
+        if evidence["result"] not in {"passed", "failed"}:
+            raise ValueError()
+        passed = evidence["result"] == "passed"
         statuses = {"pass", "fail", "skip", "missing", "not_run"}
         expected_tests = [
             {"backend": "memory-sqlite-http", "package": package, "name": name}
@@ -434,11 +438,11 @@ def validate_evidence(output_dir: Path) -> None:
             type(v) is not bool for v in evidence["redaction"].values()
         ):
             raise ValueError()
-        if evidence["test_commands"] not in (
-            template["test_commands"], {"baseline": baseline_command("go"), "postgres": postgres_command("go")}
-        ):
+        test_commands = {"baseline": baseline_command("go"), "postgres": postgres_command("go")}
+        if evidence["test_commands"] not in (template["test_commands"], test_commands):
             raise ValueError()
-        if set(evidence["stages"]) - {"toolchain", "baseline", "postgres"}:
+        stage_tests = {"toolchain": (), "baseline": BASELINE_TESTS, "postgres": (POSTGRES_TEST,)}
+        if set(evidence["stages"]) - stage_tests.keys():
             raise ValueError()
         for stage, record in evidence["stages"].items():
             if not isinstance(record, dict) or set(record) != {"status", "exit_code", "packages"}:
@@ -448,12 +452,19 @@ def validate_evidence(output_dir: Path) -> None:
             code = record["exit_code"]
             if code is not None and (type(code) is not int or not -255 <= code <= 255):
                 raise ValueError()
-            packages = sorted({p for p, _ in (BASELINE_TESTS if stage == "baseline" else (POSTGRES_TEST,) if stage == "postgres" else ())})
+            packages = sorted({package for package, _ in stage_tests[stage]})
             if not isinstance(record["packages"], list) or len(record["packages"]) not in (0, len(packages)):
                 raise ValueError()
             for item, package in zip(record["packages"], packages):
                 if not isinstance(item, dict) or set(item) != {"package", "status"} or item["package"] != package or item["status"] not in {"pass", "fail", "skip", "incomplete"}:
                     raise ValueError()
+            if passed and (
+                record["status"] != "passed" or code != 0
+                or len(record["packages"]) != len(packages)
+                or any(item["status"] != "pass" for item in record["packages"])
+            ):
+                raise ValueError()
+
         def strings(value: Any) -> set[str]:
             if isinstance(value, str):
                 return {value}
@@ -487,6 +498,29 @@ def validate_evidence(output_dir: Path) -> None:
             raise ValueError()
         if strings(evidence) - allowed or evidence["schema_version"] != 2:
             raise ValueError()
+        # Interrupted failures can have partial records. A pass needs the full drill inventory.
+        if passed:
+            required_stages = {"toolchain", "baseline"}
+            require_postgres = evidence["postgres_required"]
+            if require_postgres:
+                required_stages.add("postgres")
+            expected_test_statuses = ["pass"] * len(BASELINE_TESTS) + ["pass" if require_postgres else "not_run"]
+            expected_check_statuses = [
+                "not_run" if name == POSTGRES_CHECK and not require_postgres else "passed"
+                for name in EXPECTED_CHECKS
+            ]
+            if (
+                set(evidence["stages"]) != required_stages
+                or [test["status"] for test in evidence["tests"]] != expected_test_statuses
+                or [check["status"] for check in evidence["checks"]] != expected_check_statuses
+                or evidence["test_commands"] != test_commands
+                or evidence["blocker"] or any(evidence["redaction"].values())
+                or evidence["commit"] == "unavailable"
+                or evidence["minimum_go_version"] != template["minimum_go_version"]
+                or evidence["go_version"] == "unavailable"
+                or parse_go_version(evidence["go_version"]) < MINIMUM_GO_VERSION
+            ):
+                raise ValueError()
         if any(evidence_sensitivity((report.read_text(),)).values()):
             raise ValueError()
         # Recreate Markdown from validated JSON; never trust existing Markdown.

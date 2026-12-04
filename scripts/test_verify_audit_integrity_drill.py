@@ -8,6 +8,7 @@ import importlib.util
 import json
 import sys
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,6 +71,74 @@ def fake_go(
     return [sys.executable, str(path)]
 
 
+def check_result_consistency(output_dir: Path, evidence: dict) -> None:
+    MODULE.validate_evidence(output_dir)
+    postgres_stage = {"status": "passed", "exit_code": 0, "packages": [
+        {"package": MODULE.POSTGRES_TEST[0], "status": "pass"},
+    ]}
+    cases = {
+        "unknown result": (("result",), "not_run"),
+        "missing commit": (("commit",), "unavailable"),
+        "missing Go version": (("go_version",), "unavailable"),
+        "unsupported Go version": (("go_version",), "go version go1.25.10"),
+        "wrong minimum Go version": (("minimum_go_version",), "unavailable"),
+        "missing test commands": (("test_commands",), {"baseline": [], "postgres": []}),
+        "empty test inventory": (("tests",), []),
+        "missing PostgreSQL test record": (("tests",), evidence["tests"][:-1]),
+        "duplicate test": (("tests", 1), evidence["tests"][0]),
+        "failed baseline test": (("tests", 0, "status"), "fail"),
+        "skipped baseline test": (("tests", 0, "status"), "skip"),
+        "empty check inventory": (("checks",), []),
+        "duplicate check": (("checks", 1), evidence["checks"][0]),
+        "failed check": (("checks", 0, "status"), "failed"),
+        "missing toolchain stage": (("stages",), {
+            name: record for name, record in evidence["stages"].items() if name != "toolchain"
+        }),
+        "nonzero toolchain exit": (("stages", "toolchain", "exit_code"), 1),
+        "nonzero baseline exit": (("stages", "baseline", "exit_code"), 7),
+        "missing baseline exit": (("stages", "baseline", "exit_code"), None),
+        "incomplete baseline stage": (("stages", "baseline", "status"), "incomplete"),
+        "missing baseline terminal packages": (("stages", "baseline", "packages"), []),
+        "failed baseline terminal package": (("stages", "baseline", "packages", 0, "status"), "fail"),
+        "duplicate baseline terminal package": (("stages", "baseline", "packages", 1),
+                                                evidence["stages"]["baseline"]["packages"][0]),
+        "redaction flag": (("redaction", "raw_key_references_in_evidence"), True),
+        "contradictory blocker": (("blocker",), "execution incomplete"),
+    }
+    if evidence["postgres_required"]:
+        cases.update({
+            "missing required PostgreSQL stage": (("stages",), {
+                name: record for name, record in evidence["stages"].items() if name != "postgres"
+            }),
+            "nonzero PostgreSQL exit": (("stages", "postgres", "exit_code"), 7),
+            "missing PostgreSQL terminal package": (("stages", "postgres", "packages"), []),
+            "required PostgreSQL test not run": (("tests", -1, "status"), "not_run"),
+            "required PostgreSQL check not run": (("checks", -2, "status"), "not_run"),
+        })
+    else:
+        cases.update({
+            "unexpected optional PostgreSQL stage": (("stages",), {**evidence["stages"], "postgres": postgres_stage}),
+            "optional PostgreSQL test claimed pass": (("tests", -1, "status"), "pass"),
+            "optional PostgreSQL check claimed pass": (("checks", -2, "status"), "passed"),
+        })
+
+    report = output_dir / "audit-integrity-verification.json"
+    accepted = []
+    for label, (path, value) in cases.items():
+        altered = deepcopy(evidence)
+        target = altered
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+        report.write_text(json.dumps(altered), encoding="utf-8")
+        try:
+            MODULE.validate_evidence(output_dir)
+        except MODULE.DrillFailure:
+            continue
+        accepted.append(label)
+    assert not accepted, "accepted contradictory evidence: " + ", ".join(accepted)
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as dirname:
         root = Path(dirname)
@@ -78,6 +147,7 @@ def main() -> None:
         assert evidence["checks"][-2]["status"] == "not_run"
         written = json.loads((root / "out" / "audit-integrity-verification.json").read_text(encoding="utf-8"))
         assert len(written["checks"]) == len(MODULE.EXPECTED_CHECKS)
+        check_result_consistency(root / "out", evidence)
 
     with tempfile.TemporaryDirectory() as dirname:
         root = Path(dirname)
@@ -103,6 +173,15 @@ def main() -> None:
         assert "postgres://redacted" not in serialized
         assert "postgres://redacted" not in postgres_log
         assert not list((root / "out").glob("*.log"))
+        check_result_consistency(root / "out", evidence)
+
+    with tempfile.TemporaryDirectory() as dirname:
+        out = Path(dirname)
+        evidence = MODULE.evidence_template("unavailable", True)
+        evidence["stages"]["toolchain"] = {"status": "running", "exit_code": None, "packages": []}
+        evidence["blocker"] = "execution incomplete"
+        MODULE.write_evidence(out, evidence)
+        MODULE.validate_evidence(out)
 
     with tempfile.TemporaryDirectory() as dirname:
         root = Path(dirname)
