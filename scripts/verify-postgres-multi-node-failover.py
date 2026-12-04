@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = ROOT / ".tmp" / "postgres-multi-node-failover-evidence"
 MINIMUM_GO_VERSION = (1, 25, 11)
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+GO_VERSION_RE = re.compile(r"^go version go([0-9]{1,3})\.([0-9]{1,3})(?:\.([0-9]{1,3}))?(?=\s|$)", re.MULTILINE)
 PACKAGE = "github.com/anothel/anopki/service/internal/lifecycle"
 LOG_NAME = "postgres-multi-node-failover-test.log"
 DSN_ENV = "ANOPKI_POSTGRES_FAILOVER_DSN"
@@ -60,31 +62,41 @@ FORBIDDEN_TEXT = (
 )
 
 
+class FailureReason(Enum):
+    OUTPUT_DIRECTORY = "setup: evidence output directory must be new and symlink-free"
+    EVIDENCE_WRITE = "evidence write failed"
+    COMMIT_INVALID = "setup: commit must be an exact lowercase 40-character SHA"
+    COMMIT_UNAVAILABLE = "setup: exact Community commit is required"
+    DSN_REQUIRED = f"setup: {DSN_ENV} is required"
+    GO_VERSION_FAILED = "setup: Go executable failed"
+    GO_VERSION_INVALID = "setup: unable to parse Go version"
+    GO_VERSION_TOO_OLD = "setup: Go 1.25.11 or newer is required"
+    SENSITIVE_OUTPUT = "sensitive command output detected"
+
+
 class DrillFailure(RuntimeError):
     """Raised when PostgreSQL failover evidence cannot be created safely."""
+
+    def __init__(self, reason: FailureReason):
+        super().__init__(reason.value)
+        self.reason = reason
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def parse_go_version(text: str) -> tuple[int, int, int]:
-    match = re.search(r"\bgo(\d+)\.(\d+)(?:\.(\d+))?\b", text)
-    if not match:
-        raise DrillFailure("unable to parse Go version")
-    return tuple(int(part or 0) for part in match.groups())  # type: ignore[return-value]
-
-
 def resolve_commit(root: Path, explicit: str) -> str:
     if explicit:
         value = explicit.lower()
         if not COMMIT_RE.fullmatch(value):
-            raise DrillFailure("commit must be an exact lowercase 40-character SHA")
+            raise DrillFailure(FailureReason.COMMIT_INVALID)
         return value
     try:
         result = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"],
             text=True,
+            errors="replace",
             capture_output=True,
             timeout=10,
             check=False,
@@ -97,29 +109,16 @@ def resolve_commit(root: Path, explicit: str) -> str:
     return "unavailable"
 
 
-def redact(text: str, output_dir: Path, dsn: str) -> str:
-    replacements = {
-        str(ROOT): "<repo>",
-        str(ROOT.resolve()): "<repo>",
-        str(Path.home()): "<home>",
-        str(output_dir): "<evidence-dir>",
-        str(output_dir.resolve()): "<evidence-dir>",
-    }
-    if dsn:
-        replacements[dsn] = "<postgres-dsn>"
-    for original, replacement in sorted(replacements.items(), key=lambda item: len(item[0]), reverse=True):
-        text = text.replace(original, replacement)
-    return text
-
-
-def sensitivity(texts: tuple[str, ...], dsn: str) -> dict[str, bool]:
-    lowered = "\n".join(texts).lower()
-    return {
+def has_sensitive_output(evidence: dict[str, Any], output: str, dsn: str) -> bool:
+    lowered = output.lower()
+    flags = {
         "postgres_dsn_found": bool(dsn and dsn.lower() in lowered) or "postgres://" in lowered or "postgresql://" in lowered,
         "database_credentials_found": any(value in lowered for value in ("password=", "pgpassword")),
         "raw_key_references_found": "file:local-dev-only" in lowered or '"key_ref"' in lowered,
         "private_key_markers_found": any(value in lowered for value in ("-----begin private key-----", "-----begin encrypted private key-----")),
     }
+    evidence["redaction"].update(flags)
+    return any(flags.values()) or any(forbidden in lowered for forbidden in FORBIDDEN_TEXT)
 
 
 def parse_test_events(output: str) -> dict[str, str]:
@@ -134,9 +133,14 @@ def parse_test_events(output: str) -> dict[str, str]:
         action = event.get("Action")
         package = event.get("Package")
         test = event.get("Test")
-        if action in {"pass", "fail", "skip"} and package == PACKAGE and isinstance(test, str):
+        if action in ("pass", "fail", "skip") and package == PACKAGE and test in TESTS:
             observed[test] = action
     return observed
+
+
+def test_outcomes(output: str) -> list[dict[str, str]]:
+    observed = parse_test_events(output)
+    return [{"package": PACKAGE, "name": name, "status": observed.get(name, "missing")} for name in TESTS]
 
 
 def test_regex() -> str:
@@ -167,27 +171,21 @@ def evidence_template(commit: str) -> dict[str, Any]:
         "result": "failed",
         "go_version": "unavailable",
         "test_command": [],
-        "tests": [],
-        "checks": [],
+        "tests": test_outcomes(""),
+        "checks": [{"name": name, "status": "failed"} for name in EXPECTED_CHECKS],
         "redaction": {
             "postgres_dsn_found": False,
             "database_credentials_found": False,
             "raw_key_references_found": False,
             "private_key_markers_found": False,
         },
-        "blocker": "",
+        "blocker": "incomplete: Go verification did not finish",
     }
 
 
-def write_evidence(output_dir: Path, evidence: dict[str, Any]) -> None:
+def write_evidence(output_dir: Path, evidence: dict[str, Any], process_exit: str = "unavailable") -> None:
     evidence["completed_at"] = utc_now()
     serialized = json.dumps(evidence, indent=2, sort_keys=True) + "\n"
-    lowered = serialized.lower()
-    for forbidden in FORBIDDEN_TEXT:
-        if forbidden in lowered:
-            raise DrillFailure("forbidden sensitive content in PostgreSQL multi-node failover evidence")
-    output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "postgres-multi-node-failover-verification.json").write_text(serialized, encoding="utf-8")
     lines = [
         "# AnoPKI Community PostgreSQL Multi-Node Failover Evidence",
         "",
@@ -203,111 +201,134 @@ def write_evidence(output_dir: Path, evidence: dict[str, Any]) -> None:
     if evidence["blocker"]:
         lines.extend(["", "## Blocker", "", f"`{evidence['blocker']}`"])
     markdown = "\n".join(lines) + "\n"
-    for forbidden in FORBIDDEN_TEXT:
-        if forbidden in markdown.lower():
-            raise DrillFailure("forbidden sensitive content in PostgreSQL multi-node failover Markdown")
-    (output_dir / "postgres-multi-node-failover-verification.md").write_text(markdown, encoding="utf-8")
+    summary = [
+        f"result: {evidence['result']}",
+        f"package: {PACKAGE}",
+        f"process exit: {process_exit}",
+        *(f"{test['name']}={test['status']}" for test in evidence["tests"]),
+    ]
+    if evidence["blocker"]:
+        summary.append(f"blocker: {evidence['blocker']}")
+    log = "\n".join(summary) + "\n"
+    combined = (serialized + markdown + log).lower()
+    if any(forbidden in combined for forbidden in FORBIDDEN_TEXT):
+        raise DrillFailure(FailureReason.SENSITIVE_OUTPUT)
 
+    # Publish the JSON result last so interruption leaves the failed checkpoint.
+    try:
+        for name, content in (
+            (LOG_NAME, log),
+            ("postgres-multi-node-failover-verification.md", markdown),
+            ("postgres-multi-node-failover-verification.json", serialized),
+        ):
+            temporary = output_dir / f".{name}.tmp"
+            with temporary.open("x", encoding="utf-8") as stream:
+                stream.write(content)
+            temporary.replace(output_dir / name)
+    except OSError:
+        raise DrillFailure(FailureReason.EVIDENCE_WRITE) from None
 
-
-def failure_summary(exit_code: int, tests: list[dict[str, str]], redaction: dict[str, bool]) -> str:
-    """Report only known test names, states, exit code and redaction flags.
-
-    Never echo arbitrary Go test output or database credentials into CI stderr
-    or the structured evidence's blocker field. The sanitized log is an
-    independently retained artifact when its sensitivity gate permits it.
-    """
-    reasons: list[str] = []
-    if exit_code != 0:
-        reasons.append(f"go test exit {exit_code}")
-    outcomes = [f"{test['name']}={test['status']}" for test in tests if test["status"] != "pass"]
-    if outcomes:
-        reasons.append("test outcomes: " + ", ".join(outcomes))
-    redaction_failures = [name for name, present in sorted(redaction.items()) if present]
-    if redaction_failures:
-        reasons.append("sensitive output flags: " + ", ".join(redaction_failures))
-    return "; ".join(reasons) or "verification failed without a classified cause"
 
 def run_drill(root: Path, output_dir: Path, go_executable: str | list[str], commit: str) -> dict[str, Any]:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    evidence = evidence_template(resolve_commit(root, commit))
+    output_dir = output_dir.absolute()
+    try:
+        if any(path.is_symlink() for path in (output_dir, *output_dir.parents)):
+            raise DrillFailure(FailureReason.OUTPUT_DIRECTORY)
+        output_dir.mkdir(parents=True, mode=0o700)
+    except OSError:
+        raise DrillFailure(FailureReason.OUTPUT_DIRECTORY) from None
+
+    evidence = evidence_template("unavailable")
+    try:
+        evidence["commit"] = resolve_commit(root, commit)
+    except DrillFailure as exc:
+        evidence["blocker"] = exc.reason.value
+        write_evidence(output_dir, evidence)
+        return evidence
+    write_evidence(output_dir, evidence)
+
     dsn = os.environ.get(DSN_ENV, "").strip()
     environment = os.environ.copy()
     environment["GOTOOLCHAIN"] = "local"
     environment["GOCACHE"] = str(root / ".tmp" / "go-cache" / "postgres-multi-node-failover-build")
     environment["GOMODCACHE"] = str(root / ".tmp" / "go-cache" / "postgres-multi-node-failover-mod")
-    Path(environment["GOCACHE"]).mkdir(parents=True, exist_ok=True)
-    Path(environment["GOMODCACHE"]).mkdir(parents=True, exist_ok=True)
-
+    stage = "setup"
+    process_exit = "unavailable"
     try:
         if not dsn:
-            raise DrillFailure(f"{DSN_ENV} is required")
+            raise DrillFailure(FailureReason.DSN_REQUIRED)
         if evidence["commit"] == "unavailable":
-            raise DrillFailure("exact Community commit is required")
+            raise DrillFailure(FailureReason.COMMIT_UNAVAILABLE)
+        Path(environment["GOCACHE"]).mkdir(parents=True, exist_ok=True)
+        Path(environment["GOMODCACHE"]).mkdir(parents=True, exist_ok=True)
 
+        stage = "go version"
         version_result = subprocess.run(
             go_command(go_executable, "version"),
             cwd=root / "service",
             env=environment,
             text=True,
+            errors="replace",
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             timeout=30,
             check=False,
         )
-        evidence["go_version"] = redact(version_result.stdout.strip(), output_dir, dsn) or "unavailable"
-        if version_result.returncode != 0:
-            raise DrillFailure("Go executable failed")
-        if parse_go_version(version_result.stdout) < MINIMUM_GO_VERSION:
-            raise DrillFailure("Go 1.25.11 or newer is required")
+        process_exit = f"go version exit {version_result.returncode}"
+        if has_sensitive_output(evidence, version_result.stdout, dsn):
+            raise DrillFailure(FailureReason.SENSITIVE_OUTPUT)
+        if version_result.returncode:
+            raise DrillFailure(FailureReason.GO_VERSION_FAILED)
+        version = GO_VERSION_RE.search(version_result.stdout)
+        if not version:
+            raise DrillFailure(FailureReason.GO_VERSION_INVALID)
+        evidence["go_version"] = version.group(0)
+        if tuple(int(part or 0) for part in version.groups()) < MINIMUM_GO_VERSION:
+            raise DrillFailure(FailureReason.GO_VERSION_TOO_OLD)
 
-        args = command(go_executable)
-        evidence["test_command"] = [redact(item, output_dir, dsn) for item in args]
+        stage = "go test"
+        process_exit = "unavailable"
+        evidence["test_command"] = command("go")
         result = subprocess.run(
-            args,
+            command(go_executable),
             cwd=root / "service",
             env=environment,
             text=True,
+            errors="replace",
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             timeout=600,
             check=False,
         )
-        raw_log = result.stdout
-        redacted_log = redact(raw_log, output_dir, dsn)
-        observed = parse_test_events(raw_log)
-        evidence["tests"] = [
-            {"package": PACKAGE, "name": name, "status": observed.get(name, "missing")}
-            for name in TESTS
-        ]
-        evidence["redaction"] = sensitivity((redacted_log,), dsn)
-        passed = (
-            result.returncode == 0
-            and all(test["status"] == "pass" for test in evidence["tests"])
-            and not any(evidence["redaction"].values())
-        )
-        evidence["checks"] = [
-            {"name": name, "status": "passed" if passed else "failed"}
-            for name in EXPECTED_CHECKS
-        ]
-        evidence["result"] = "passed" if passed else "failed"
-        evidence["blocker"] = "" if passed else failure_summary(result.returncode, evidence["tests"], evidence["redaction"])
-        stored_log = redacted_log
-        if any(forbidden in redacted_log.lower() for forbidden in FORBIDDEN_TEXT):
-            stored_log = "sensitive command output detected and omitted\n"
-            evidence["result"] = "failed"
-            evidence["blocker"] = "sensitive command output detected"
+        process_exit = f"go test exit {result.returncode}"
+        evidence["tests"] = test_outcomes(result.stdout)
+        if has_sensitive_output(evidence, result.stdout, dsn):
+            raise DrillFailure(FailureReason.SENSITIVE_OUTPUT)
+        failures = [f"{test['name']}={test['status']}" for test in evidence["tests"] if test["status"] != "pass"]
+        reasons = [process_exit] if result.returncode else []
+        if failures:
+            reasons.append("test outcomes: " + ", ".join(failures))
+        evidence["blocker"] = "; ".join(reasons)
+        if not reasons:
+            evidence["result"] = "passed"
             for check in evidence["checks"]:
-                check["status"] = "failed"
-        (output_dir / LOG_NAME).write_text(stored_log, encoding="utf-8")
-    except (OSError, subprocess.SubprocessError, DrillFailure) as exc:
-        evidence["result"] = "failed"
-        evidence["blocker"] = str(exc)
-        evidence["checks"] = [{"name": name, "status": "failed"} for name in EXPECTED_CHECKS]
-        if not (output_dir / LOG_NAME).exists():
-            (output_dir / LOG_NAME).write_text("drill did not execute\n", encoding="utf-8")
+                check["status"] = "passed"
+    except subprocess.TimeoutExpired as exc:
+        output = exc.output or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        if stage == "go test":
+            evidence["tests"] = test_outcomes(output)
+        sensitive = has_sensitive_output(evidence, output, dsn)
+        evidence["blocker"] = f"timeout: {stage}"
+        if sensitive:
+            evidence["blocker"] += f"; {FailureReason.SENSITIVE_OUTPUT.value}"
+    except (OSError, subprocess.SubprocessError, ValueError):
+        evidence["blocker"] = f"execution failed: {stage}"
+    except DrillFailure as exc:
+        evidence["blocker"] = exc.reason.value
 
-    write_evidence(output_dir, evidence)
+    write_evidence(output_dir, evidence, process_exit)
     return evidence
 
 
@@ -322,7 +343,11 @@ def main() -> int:
         cmd = command(args.go)
         print(subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd))
         return 0
-    evidence = run_drill(ROOT, args.out_dir.resolve(), args.go, args.commit)
+    try:
+        evidence = run_drill(ROOT, args.out_dir, args.go, args.commit)
+    except DrillFailure as exc:
+        print(f"PostgreSQL multi-node failover drill failed: {exc.reason.value}", file=sys.stderr)
+        return 1
     if evidence["result"] == "passed":
         print(f"PostgreSQL multi-node failover drill passed: {len(EXPECTED_CHECKS)} checks")
         return 0
