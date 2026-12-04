@@ -19,9 +19,9 @@ DNS-01, EAB, production readiness or general RFC 8555 conformance.
 | lego renewal | Dynamic not-due skip, ordinary threshold renewal and unconditional renewal | [#28](https://github.com/anothel/AnoPKI-Community/pull/28); [CI 43979370109](https://github.com/anothel/AnoPKI-Community/actions/runs/43979370109) at `0eecee493495534891f5602acd5f1ba0cce0db85` |
 | Scoped revocation | [Client/key/reason scenarios and signed status evidence](acme-revocation.md#real-clients-and-signed-status-evidence) | [#32](https://github.com/anothel/AnoPKI-Community/pull/32); [CI 44201929495](https://github.com/anothel/AnoPKI-Community/actions/runs/44201929495) at `28cd7b9a4e02848d9dc37266536f996b361696b1` |
 
-Issue [#21](https://github.com/anothel/AnoPKI-Community/issues/21) remains open
-for remaining interoperability scope. The following local reports are separate
-from exact-commit CI evidence.
+Issue [#21](https://github.com/anothel/AnoPKI-Community/issues/21) closed for the bounded evaluation HTTP-01 scope above.
+Remaining R1–R5 and live negative interoperability verification moved to [PKI-27](https://anothel.atlassian.net/browse/PKI-27) and remain `NOT_RUN`.
+The following local reports are separate from exact-commit CI evidence.
 
 ## Issuance environments
 
