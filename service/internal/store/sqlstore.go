@@ -10,11 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/anothel/anopki/service/internal/domain"
 )
 
 type SQLStore struct {
-	db *sql.DB
+	db       *sql.DB
+	postgres bool
 }
 
 type sqlExecutor interface {
@@ -28,14 +31,16 @@ type sqlScanner interface {
 }
 
 type sqlRepository struct {
-	exec sqlExecutor
+	exec     sqlExecutor
+	postgres bool
 }
 
 var _ Repository = (*SQLStore)(nil)
 var _ Repository = sqlRepository{}
 
 func NewSQLStore(db *sql.DB) *SQLStore {
-	return &SQLStore{db: db}
+	_, postgres := db.Driver().(*stdlib.Driver)
+	return &SQLStore{db: db, postgres: postgres}
 }
 
 func (s *SQLStore) WithinTx(ctx context.Context, fn func(Repository) error) error {
@@ -45,7 +50,7 @@ func (s *SQLStore) WithinTx(ctx context.Context, fn func(Repository) error) erro
 	}
 	defer tx.Rollback()
 
-	repo := sqlRepository{exec: tx}
+	repo := sqlRepository{exec: tx, postgres: s.postgres}
 	if err := fn(repo); err != nil {
 		return err
 	}
@@ -137,7 +142,7 @@ func (s *SQLStore) UpdateAPIKeyIfStatus(ctx context.Context, key domain.APIKey, 
 }
 
 func (s *SQLStore) repository() sqlRepository {
-	return sqlRepository{exec: s.db}
+	return sqlRepository{exec: s.db, postgres: s.postgres}
 }
 
 func (r sqlRepository) WithinTx(ctx context.Context, fn func(Repository) error) error {
