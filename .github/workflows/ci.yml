@@ -358,7 +358,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go: ["1.25.12", "1.26.11"]
+        go: ["1.25.12", "1.26.12"]
     defaults:
       run:
         working-directory: service
@@ -395,7 +395,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: |
             service/go.mod
             service/go.sum
@@ -406,13 +406,13 @@ jobs:
         run: >-
           python ../scripts/verify-go-release.py
           --profile analysis
-          --out-dir ../.tmp/go-evidence/analysis-1.26.11
+          --out-dir ../.tmp/go-evidence/analysis-1.26.12
           --commit "${GITHUB_SHA}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: anopki-go-analysis-1.26.11
-          path: .tmp/go-evidence/analysis-1.26.11/
+          name: anopki-go-analysis-1.26.12
+          path: .tmp/go-evidence/analysis-1.26.12/
           if-no-files-found: error
 
   postgres-integration:
@@ -452,6 +452,27 @@ jobs:
       - run: go test -p 1 ./internal/store ./internal/httpapi -run PostgresIntegration -v
         env:
           ANOPKI_POSTGRES_TEST_DSN: postgres://anopki:anopki@localhost:5432/anopki_test?sslmode=disable
+      - name: Verify PostgreSQL audit timestamp tests ran and passed
+        env:
+          ANOPKI_POSTGRES_TEST_DSN: postgres://anopki:anopki@localhost:5432/anopki_test?sslmode=disable
+        shell: bash
+        run: |
+          go test -count=1 -json ./internal/store -run '^TestPostgresAuditTimestamp(RoundTrip|APIKeyCreation)$' | tee "$RUNNER_TEMP/audit-timestamps.jsonl"
+          python3 - "$RUNNER_TEMP/audit-timestamps.jsonl" <<'PY'
+          import json
+          import sys
+
+          tests = {"TestPostgresAuditTimestampRoundTrip": [], "TestPostgresAuditTimestampAPIKeyCreation": []}
+          with open(sys.argv[1], encoding="utf-8") as results:
+              for event in map(json.loads, results):
+                  name = event.get("Test")
+                  if name in tests and event["Action"] in ("run", "pass", "skip", "fail"):
+                      tests[name].append(event["Action"])
+          for name, actions in tests.items():
+              if actions != ["run", "pass"]:
+                  sys.exit(f"{name}: expected one run and pass, got {actions}")
+              print(f"{name}: PASS")
+          PY
 
   postgres-recovery-drill:
     name: PostgreSQL 16 backup and restore drill
@@ -626,7 +647,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: |
             service/go.mod
             service/go.sum
@@ -665,7 +686,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: |
             service/go.mod
             service/go.sum
@@ -694,7 +715,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: |
             service/go.mod
             service/go.sum
@@ -723,7 +744,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: |
             service/go.mod
             service/go.sum
@@ -752,7 +773,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: |
             service/go.mod
             service/go.sum
@@ -781,7 +802,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: |
             service/go.mod
             service/go.sum
@@ -810,7 +831,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: |
             service/go.mod
             service/go.sum
@@ -843,7 +864,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: |
             service/go.mod
             service/go.sum

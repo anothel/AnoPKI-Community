@@ -23,7 +23,7 @@ def require_release_workflow() -> None:
     required = [
         "on:", "workflow_dispatch:", "tags:", "contents: read", "contents: write",
         "id-token: write", "runs-on: ubuntu-24.04", "postgresql-client-16",
-        'go-version: "1.26.11"', 'gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}"',
+        'go-version: "1.26.12"', 'gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}"',
         'test "$verified" = "true"', 'git fetch --force --no-tags origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"',
         'test "$(git cat-file -t "$GITHUB_REF_NAME")" = tag', "--prerelease",
         "python scripts/verify-go-release.py", "--profile full",
@@ -138,10 +138,10 @@ def test_missing_go_runner_gosec_fails(tmp_path: Path) -> None:
 
 def test_missing_ci_go_evidence_upload_fails(tmp_path: Path) -> None:
     copy_release_evidence_inputs(tmp_path)
-    mutate(tmp_path / ".github/workflows/ci.yml", "anopki-go-analysis-1.26.11")
+    mutate(tmp_path / ".github/workflows/ci.yml", "anopki-go-analysis-1.26.12")
     result = run_validator(tmp_path)
     assert result.returncode == 1
-    assert "anopki-go-analysis-1.26.11" in result.stderr
+    assert "anopki-go-analysis-1.26.12" in result.stderr
 
 
 def test_missing_ci_fuzz_smoke_fails(tmp_path: Path) -> None:

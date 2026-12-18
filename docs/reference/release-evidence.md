@@ -34,7 +34,7 @@ Remaining interoperability and unresolved incidents are tracked in the
 
 | Area | Selected tool | Evidence hook |
 | --- | --- | --- |
-| Go baseline | Maintained floor Go 1.25.11; CI lanes Go 1.25.12 and Go 1.26.11 | `verify-go-release.py --profile baseline` in the CI matrix. |
+| Go baseline | Maintained floor Go 1.25.11; CI lanes Go 1.25.12 and Go 1.26.12 | `verify-go-release.py --profile baseline` in the CI matrix. |
 | Go staticcheck | `staticcheck` 2026.1 | `verify-go-release.py --profile analysis` in CI. |
 | Go security scan | `gosec` v2.25.0 | `verify-go-release.py --profile analysis` in CI. |
 | Go race detector | `go test -race ./...` | `verify-go-release.py --profile analysis` in CI. |
@@ -106,7 +106,7 @@ Each release candidate records this matrix in release notes:
 | Area | Required evidence |
 | --- | --- |
 | OS | GitHub Actions Ubuntu result plus any Windows local verification used for release. |
-| Go | `go version` from CI and release host; The maintained floor is Go 1.25.11; CI pins Go 1.25.12 and Go 1.26.11 and uploads runner evidence. |
+| Go | `go version` from CI and release host; The maintained floor is Go 1.25.11; CI pins Go 1.25.12 and Go 1.26.12 and uploads runner evidence. |
 | OpenSSL | CMake configure output or package version used by C++ build. |
 | SQLite | Go test result for memory/SQLite stores. |
 | PostgreSQL | PostgreSQL integration and recovery-drill result plus DSN major version. |
@@ -272,14 +272,18 @@ Profiles are explicit:
   and govulncheck v1.1.4.
 - `full`: baseline followed by analysis.
 
-CI currently supplies Go 1.25.12 (legacy compatibility only) and Go 1.26.11
-toolchains. Release binaries and full-profile evidence use the patched
-Go 1.26.11 toolchain (2026-11-10 security fixes), rather than the older
-Go 1.25.12 baseline. The release workflow packages passing full-profile
-output as `anopki-go-verification.tar.gz`;
-the artifact validator rejects missing, failed, incomplete, or unchecksummed Go
-evidence. A local unsupported toolchain is an environment blocker, not passing
-evidence and not a waiver.
+CI runs the baseline profile on Go 1.25.12 and Go 1.26.12. Analysis and release
+builds use [Go 1.26.12](https://go.dev/doc/devel/release#go1.26.12), released on
+2026-12-08 with standard-library security fixes. The release workflow packages
+passing full-profile output as `anopki-go-verification.tar.gz`. The artifact
+validator rejects missing, failed, incomplete, or unchecksummed Go evidence.
+An unsupported local toolchain blocks verification.
+
+Go 1.25.12 remains in CI for legacy compatibility. It predates later Go 1.25
+security fixes, and the Go 1.25 series is outside upstream security support.
+Use the patched toolchain for security-qualified builds and evidence.
+See the [Go 1.25 release history](https://go.dev/doc/devel/release#go1.25.0) and
+[Go release policy](https://go.dev/doc/devel/release#policy).
 
 ## Local ZIP Baseline Evidence - 2026-07-06
 
