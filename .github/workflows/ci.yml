@@ -452,6 +452,27 @@ jobs:
       - run: go test -p 1 ./internal/store ./internal/httpapi -run PostgresIntegration -v
         env:
           ANOPKI_POSTGRES_TEST_DSN: postgres://anopki:anopki@localhost:5432/anopki_test?sslmode=disable
+      - name: Verify PostgreSQL audit timestamp tests ran and passed
+        env:
+          ANOPKI_POSTGRES_TEST_DSN: postgres://anopki:anopki@localhost:5432/anopki_test?sslmode=disable
+        shell: bash
+        run: |
+          go test -count=1 -json ./internal/store -run '^TestPostgresAuditTimestamp(RoundTrip|APIKeyCreation)$' | tee "$RUNNER_TEMP/audit-timestamps.jsonl"
+          python3 - "$RUNNER_TEMP/audit-timestamps.jsonl" <<'PY'
+          import json
+          import sys
+
+          tests = {"TestPostgresAuditTimestampRoundTrip": [], "TestPostgresAuditTimestampAPIKeyCreation": []}
+          with open(sys.argv[1], encoding="utf-8") as results:
+              for event in map(json.loads, results):
+                  name = event.get("Test")
+                  if name in tests and event["Action"] in ("run", "pass", "skip", "fail"):
+                      tests[name].append(event["Action"])
+          for name, actions in tests.items():
+              if actions != ["run", "pass"]:
+                  sys.exit(f"{name}: expected one run and pass, got {actions}")
+              print(f"{name}: PASS")
+          PY
 
   postgres-recovery-drill:
     name: PostgreSQL 16 backup and restore drill

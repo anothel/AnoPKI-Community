@@ -51,6 +51,10 @@ func (r sqlRepository) CreateAuditEvent(ctx context.Context, event domain.AuditE
 	if err != nil {
 		return err
 	}
+	if r.postgres {
+		// Hash the timestamp at the same precision PostgreSQL can persist.
+		event.CreatedAt = event.CreatedAt.Truncate(time.Microsecond)
+	}
 	prepared, err := withAuditEventHash(report.LastSequence+1, report.LastEventHash, event)
 	if err != nil {
 		return err
