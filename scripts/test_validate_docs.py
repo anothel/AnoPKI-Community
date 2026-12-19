@@ -69,6 +69,19 @@ def test_guide_missing_verify_local_command_fails(tmp_path: Path) -> None:
     assert "local verification guide missing verify-local commands" in result.stderr
 
 
+def test_guide_command_outside_powershell_fails(tmp_path: Path) -> None:
+    copy_docs_inputs(tmp_path)
+    guide = tmp_path / "docs/runbooks/local-verification.md"
+    command = r"python scripts\validate-service-contracts.py"
+    text = guide.read_text(encoding="utf-8")
+    assert command in text
+    guide.write_text(text.replace(command, "", 1) + "\n" + command + "\n", encoding="utf-8")
+    result = run_validator(tmp_path)
+    assert result.returncode == 1
+    assert "local verification guide missing verify-local commands" in result.stderr
+    assert command in result.stderr
+
+
 def test_missing_verification_link_fails(tmp_path: Path) -> None:
     copy_docs_inputs(tmp_path)
     readme = tmp_path / "README.md"
@@ -658,6 +671,8 @@ def main() -> None:
         test_guide_missing_verify_local_command_fails(Path(dirname))
     with tempfile.TemporaryDirectory() as dirname:
         test_missing_verification_link_fails(Path(dirname))
+    with tempfile.TemporaryDirectory() as dirname:
+        test_guide_command_outside_powershell_fails(Path(dirname))
     with tempfile.TemporaryDirectory() as dirname:
         test_missing_required_doc_fails(Path(dirname))
     with tempfile.TemporaryDirectory() as dirname:
