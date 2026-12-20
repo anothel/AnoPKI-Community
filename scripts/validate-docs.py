@@ -70,6 +70,7 @@ REQUIRED = [
     "CONTRIBUTING.md",
     "docs/ROADMAP.md",
     "docs/INDEX.md",
+    "docs/runbooks/local-verification.md",
     "docs/acme-client-compatibility.md",
     "docs/acme-rfc8555-conformance.md",
     "docs/architecture/pki-context.md",
@@ -357,13 +358,20 @@ def check_source_file_headers(root: Path) -> None:
         fail("first-party source files missing SPDX header:\n" + "\n".join(sorted(missing)))
 
 
-def check_readme_verify_local_commands(root: Path) -> None:
+def check_local_verification_guide(root: Path) -> None:
     readme = (root / "README.md").read_text(encoding="utf-8")
     script = (root / "scripts/verify-local.ps1").read_text(encoding="utf-8")
     commands = re.findall(r'Display\s*=\s*"([^"]+)"', script)
-    missing = [command for command in commands if command not in readme]
+    if "](docs/runbooks/local-verification.md)" not in readme:
+        fail("README must link to the local verification guide")
+    guide = (root / "docs/runbooks/local-verification.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"^```powershell\n(.*?)^```$", guide, re.M | re.S)
+    lines = {line.strip() for block in blocks for line in block.splitlines()}
+    if not commands:
+        fail("verify-local.ps1 has no display commands")
+    missing = [command for command in commands if command not in lines]
     if missing:
-        fail("README quickstart missing verify-local commands:\n" + "\n".join(missing))
+        fail("local verification guide missing verify-local commands:\n" + "\n".join(missing))
 
 
 def check_readme_current_execution_state(root: Path) -> None:
@@ -682,7 +690,7 @@ def main() -> None:
     check_future_only_roadmap(root)
     check_anocrypto_direction(root)
     check_key_provider_direction(root)
-    check_readme_verify_local_commands(root)
+    check_local_verification_guide(root)
     check_readme_current_execution_state(root)
     check_legacy_identifier_scope(root)
     check_ci_docs_validation_commands(root)
