@@ -367,7 +367,8 @@ ON CONFLICT (outbox_message_id, endpoint_id) DO UPDATE SET
 	attempt_count = excluded.attempt_count,
 	last_error = excluded.last_error,
 	last_attempted_at = excluded.last_attempted_at,
-	updated_at = excluded.updated_at`,
+	updated_at = excluded.updated_at
+WHERE webhook_deliveries.status <> $9`,
 		delivery.OutboxMessageID,
 		delivery.EndpointID,
 		string(delivery.Status),
@@ -376,6 +377,7 @@ ON CONFLICT (outbox_message_id, endpoint_id) DO UPDATE SET
 		formatSQLTime(delivery.LastAttemptedAt),
 		formatSQLTime(delivery.CreatedAt),
 		formatSQLTime(delivery.UpdatedAt),
+		string(domain.JobAttemptSucceeded),
 	)
 	return err
 }
