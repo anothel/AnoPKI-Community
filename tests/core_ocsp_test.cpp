@@ -405,6 +405,23 @@ int main(int argc, char *argv[])
 	require(status == V_OCSP_CERTSTATUS_REVOKED);
 	require(reason == OCSP_REVOKED_STATUS_KEYCOMPROMISE);
 
+	for (const char *invalid_reason : {"keyCompromise", "invalid_reason"})
+	{
+		auto invalid_request = response_request;
+		invalid_request.certificates[0].revocation_reason = invalid_reason;
+		bool rejected = false;
+		try
+		{
+			(void)anopki::core::generate_ocsp_response(invalid_request);
+		}
+		catch (const std::runtime_error &error)
+		{
+			rejected = std::string_view{error.what()} == "ocsp.create_failed";
+		}
+		require(rejected);
+	}
+
+
 	for (const std::string reason_value : {"not_provided", "unspecified", ""})
 	{
 		auto absent_request = response_request;

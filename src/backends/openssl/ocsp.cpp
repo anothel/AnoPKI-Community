@@ -383,7 +383,11 @@ int ocsp_revocation_reason(std::string_view reason)
 	{
 		return OCSP_REVOKED_STATUS_PRIVILEGEWITHDRAWN;
 	}
-	return OCSP_REVOKED_STATUS_UNSPECIFIED;
+	if (reason == "unspecified" || reason.empty())
+	{
+		return OCSP_REVOKED_STATUS_UNSPECIFIED;
+	}
+	throw_error(kOCSPCreateFailed);
 }
 
 std::string status_key(
