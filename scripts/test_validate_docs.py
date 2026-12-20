@@ -55,9 +55,9 @@ def test_current_docs_pass() -> None:
     assert result.returncode == 0, result.stderr + result.stdout
 
 
-def test_readme_missing_verify_local_command_fails(tmp_path: Path) -> None:
+def test_guide_missing_verify_local_command_fails(tmp_path: Path) -> None:
     copy_docs_inputs(tmp_path)
-    readme = tmp_path / "README.md"
+    readme = tmp_path / "docs/runbooks/local-verification.md"
     readme.write_text(
         readme.read_text(encoding="utf-8").replace("python scripts\\validate-service-contracts.py", "", 1),
         encoding="utf-8",
@@ -66,7 +66,30 @@ def test_readme_missing_verify_local_command_fails(tmp_path: Path) -> None:
     result = run_validator(tmp_path)
 
     assert result.returncode == 1
-    assert "README quickstart missing verify-local commands" in result.stderr
+    assert "local verification guide missing verify-local commands" in result.stderr
+
+
+def test_guide_command_outside_powershell_fails(tmp_path: Path) -> None:
+    copy_docs_inputs(tmp_path)
+    guide = tmp_path / "docs/runbooks/local-verification.md"
+    command = r"python scripts\validate-service-contracts.py"
+    text = guide.read_text(encoding="utf-8")
+    assert command in text
+    guide.write_text(text.replace(command, "", 1) + "\n" + command + "\n", encoding="utf-8")
+    result = run_validator(tmp_path)
+    assert result.returncode == 1
+    assert "local verification guide missing verify-local commands" in result.stderr
+    assert command in result.stderr
+
+
+def test_missing_verification_link_fails(tmp_path: Path) -> None:
+    copy_docs_inputs(tmp_path)
+    readme = tmp_path / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    readme.write_text(text.replace("](docs/runbooks/local-verification.md)", "]"), encoding="utf-8")
+    result = run_validator(tmp_path)
+    assert result.returncode == 1
+    assert "README must link to the local verification guide" in result.stderr
 
 
 def test_missing_required_doc_fails(tmp_path: Path) -> None:
@@ -645,7 +668,11 @@ def test_ci_missing_docs_validator_tests_fails(tmp_path: Path) -> None:
 def main() -> None:
     test_current_docs_pass()
     with tempfile.TemporaryDirectory() as dirname:
-        test_readme_missing_verify_local_command_fails(Path(dirname))
+        test_guide_missing_verify_local_command_fails(Path(dirname))
+    with tempfile.TemporaryDirectory() as dirname:
+        test_missing_verification_link_fails(Path(dirname))
+    with tempfile.TemporaryDirectory() as dirname:
+        test_guide_command_outside_powershell_fails(Path(dirname))
     with tempfile.TemporaryDirectory() as dirname:
         test_missing_required_doc_fails(Path(dirname))
     with tempfile.TemporaryDirectory() as dirname:

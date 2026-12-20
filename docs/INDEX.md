@@ -60,6 +60,7 @@ This index is the public entry point for repository documentation. Keep it short
 
 | Document | Purpose |
 | --- | --- |
+| [Local verification](runbooks/local-verification.md) | Contributor checks and optional drills. |
 | [Manual demo](runbooks/manual-demo.md) | Local end-to-end enrollment lifecycle demo. |
 | [Production deployment](runbooks/production-deployment.md) | Production architecture, secure sample config, startup checks, and rollback link. |
 | [Production hardening checklist](runbooks/production-hardening-checklist.md) | Required checks before production-like deployment. |
