@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -330,6 +331,112 @@ func TestWebhookOutboxHandlerSkipsEndpointAlreadyDeliveredForMessage(t *testing.
 	}
 	if flakyRequests != 2 {
 		t.Fatalf("flaky endpoint requests = %d, want 2", flakyRequests)
+	}
+}
+
+type webhookTransportFunc func(*http.Request) (*http.Response, error)
+
+func (f webhookTransportFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return f(req)
+}
+
+func newWebhookPair(t *testing.T) (*store.MemoryStore, domain.OutboxMessage) {
+	t.Helper()
+	repo := store.NewMemoryStore()
+	now := time.Now().UTC()
+	for i, id := range []string{"flaky", "healthy"} {
+		created := now.Add(time.Duration(i) * time.Second)
+		if err := repo.CreateNotificationEndpoint(context.Background(), domain.NotificationEndpoint{
+			ID: id, Name: id, Type: domain.NotificationEndpointWebhook,
+			Status: domain.NotificationEndpointActive, URL: "https://receiver.invalid/" + id,
+			CreatedAt: created, UpdatedAt: created,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return repo, domain.OutboxMessage{
+		ID: "outbox-1", Type: "certificate.expiration_warning", PayloadJSON: "{}", CreatedAt: now,
+	}
+}
+
+func TestWebhookOutboxHandlerContinuesAfterEndpointFailure(t *testing.T) {
+	ctx := context.Background()
+	repo, message := newWebhookPair(t)
+	var flaky, healthy int
+	client := &http.Client{Transport: webhookTransportFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/flaky":
+			flaky++
+			if flaky <= 2 {
+				return &http.Response{StatusCode: 503, Status: "503 Service Unavailable", Body: http.NoBody}, nil
+			}
+		case "/healthy":
+			healthy++
+		default:
+			t.Fatalf("unexpected endpoint %q", req.URL.Path)
+		}
+		return &http.Response{StatusCode: 204, Status: "204 No Content", Body: http.NoBody}, nil
+	})}
+	handler := NewWebhookOutboxHandler(repo, client)
+	for attempt := 1; attempt <= 3; attempt++ {
+		err := handler.HandleOutboxMessage(ctx, message)
+		want := domain.JobAttemptSucceeded
+		if attempt < 3 {
+			want = domain.JobAttemptFailed
+			if err == nil || !strings.Contains(err.Error(), "503") {
+				t.Fatalf("attempt %d: error = %v, want HTTP 503", attempt, err)
+			}
+		} else if err != nil {
+			t.Fatalf("recovery: %v", err)
+		}
+		if healthy != 1 || flaky != attempt {
+			t.Fatalf("attempt %d: healthy requests = %d, flaky requests = %d", attempt, healthy, flaky)
+		}
+		delivery, err := repo.GetWebhookDelivery(ctx, message.ID, "healthy")
+		if err != nil || delivery.Status != domain.JobAttemptSucceeded || delivery.AttemptCount != 1 {
+			t.Fatalf("attempt %d: healthy delivery = %+v, error = %v", attempt, delivery, err)
+		}
+		delivery, err = repo.GetWebhookDelivery(ctx, message.ID, "flaky")
+		if err != nil || delivery.Status != want || delivery.AttemptCount != attempt {
+			t.Fatalf("attempt %d: flaky delivery = %+v, error = %v", attempt, delivery, err)
+		}
+	}
+}
+
+type webhookWriteHook struct {
+	webhookRepository
+	write func() error
+}
+
+func (h webhookWriteHook) UpsertWebhookDelivery(context.Context, domain.WebhookDelivery) error {
+	return h.write()
+}
+
+func TestWebhookOutboxHandlerStopsOnWriteErrorOrCancellation(t *testing.T) {
+	for _, reason := range []error{errors.New("write failed"), context.Canceled} {
+		t.Run(reason.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			repo, message := newWebhookPair(t)
+			hook := webhookWriteHook{repo, func() error {
+				if reason == context.Canceled {
+					cancel()
+					return nil
+				}
+				return reason
+			}}
+			requests := 0
+			client := &http.Client{Transport: webhookTransportFunc(func(*http.Request) (*http.Response, error) {
+				requests++
+				return &http.Response{StatusCode: 503, Status: "503 Service Unavailable", Body: http.NoBody}, nil
+			})}
+			handler := NewWebhookOutboxHandler(hook, client)
+			if err := handler.HandleOutboxMessage(ctx, message); !errors.Is(err, reason) || requests != 1 {
+				t.Fatalf("error = %v, requests = %d, want %v and 1", err, requests, reason)
+			}
+		})
 	}
 }
 

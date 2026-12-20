@@ -68,7 +68,11 @@ func (h *WebhookOutboxHandler) HandleOutboxMessage(ctx context.Context, message 
 		return err
 	}
 
+	var deliveryErr error
 	for _, endpoint := range endpoints {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !webhookEndpointMatches(endpoint, message.Type) {
 			continue
 		}
@@ -83,13 +87,17 @@ func (h *WebhookOutboxHandler) HandleOutboxMessage(ctx context.Context, message 
 			if updateErr := h.recordWebhookDelivery(ctx, message, endpoint, delivery, domain.JobAttemptFailed, err.Error()); updateErr != nil {
 				return updateErr
 			}
-			return err
+			// Keep the message retryable without starving later endpoints.
+			if deliveryErr == nil {
+				deliveryErr = err
+			}
+			continue
 		}
 		if err := h.recordWebhookDelivery(ctx, message, endpoint, delivery, domain.JobAttemptSucceeded, ""); err != nil {
 			return err
 		}
 	}
-	return nil
+	return deliveryErr
 }
 
 func (h *WebhookOutboxHandler) recordWebhookDelivery(ctx context.Context, message domain.OutboxMessage, endpoint domain.NotificationEndpoint, current domain.WebhookDelivery, status domain.JobAttemptStatus, lastError string) error {

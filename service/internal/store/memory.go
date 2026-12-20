@@ -629,8 +629,16 @@ func (s *MemoryStore) UpsertWebhookDelivery(ctx context.Context, delivery domain
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.webhookDeliveries[webhookDeliveryKey(delivery.OutboxMessageID, delivery.EndpointID)] = delivery
+	upsertWebhookDelivery(s.webhookDeliveries, delivery)
 	return nil
+}
+
+// A successful delivery is terminal even if a previous worker finishes late.
+func upsertWebhookDelivery(deliveries map[string]domain.WebhookDelivery, delivery domain.WebhookDelivery) {
+	key := webhookDeliveryKey(delivery.OutboxMessageID, delivery.EndpointID)
+	if deliveries[key].Status != domain.JobAttemptSucceeded {
+		deliveries[key] = delivery
+	}
 }
 
 func (s *MemoryStore) CreateAPIKey(ctx context.Context, key domain.APIKey) error {
@@ -1657,7 +1665,7 @@ func (tx *memoryTx) GetWebhookDelivery(ctx context.Context, outboxMessageID stri
 }
 
 func (tx *memoryTx) UpsertWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery) error {
-	tx.webhookDeliveries[webhookDeliveryKey(delivery.OutboxMessageID, delivery.EndpointID)] = delivery
+	upsertWebhookDelivery(tx.webhookDeliveries, delivery)
 	return nil
 }
 
