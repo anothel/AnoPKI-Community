@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -63,6 +65,7 @@ const (
 	defaultServiceCommit            = "unknown"
 	defaultServiceBuildTime         = "unknown"
 	defaultShutdownTimeout          = 10 * time.Second
+	defaultCleanupTimeout           = 5 * time.Second
 	defaultCoreMetadataTimeout      = 5 * time.Second
 )
 
@@ -128,6 +131,12 @@ type operationalConfig struct {
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	startedAt := time.Now().UTC()
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -138,31 +147,31 @@ func main() {
 	coreBin := envOrDefault("ANOPKI_CORE_BIN", defaultCoreBin)
 	authCfg, err := loadAuthConfig()
 	if err != nil {
-		log.Fatalf("load auth config: %v", err)
+		return fmt.Errorf("load auth config: %w", err)
 	}
 	outboxCfg, err := loadOutboxConfig()
 	if err != nil {
-		log.Fatalf("load outbox config: %v", err)
+		return fmt.Errorf("load outbox config: %w", err)
 	}
 	expirationScanCfg, err := loadExpirationScanConfig()
 	if err != nil {
-		log.Fatalf("load expiration scan config: %v", err)
+		return fmt.Errorf("load expiration scan config: %w", err)
 	}
 	acmeHTTP01VerifierCfg, err := loadACMEHTTP01VerifierConfig()
 	if err != nil {
-		log.Fatalf("load ACME HTTP-01 verifier config: %v", err)
+		return fmt.Errorf("load ACME HTTP-01 verifier config: %w", err)
 	}
 	acmeDefaultsCfg, err := loadACMEDefaultsConfig()
 	if err != nil {
-		log.Fatalf("load ACME defaults config: %v", err)
+		return fmt.Errorf("load ACME defaults config: %w", err)
 	}
 	acmeNonceCfg, err := loadACMENonceConfig()
 	if err != nil {
-		log.Fatalf("load ACME nonce config: %v", err)
+		return fmt.Errorf("load ACME nonce config: %w", err)
 	}
 	publicTLSCfg, err := loadPublicTLSConfig()
 	if err != nil {
-		log.Fatalf("load public TLS config: %v", err)
+		return fmt.Errorf("load public TLS config: %w", err)
 	}
 
 	coreRunner := corecli.Runner{Bin: coreBin}
@@ -170,25 +179,25 @@ func main() {
 	backendInfo, err := coreRunner.BackendInfo(metadataCtx)
 	cancelMetadata()
 	if err != nil {
-		log.Fatalf("load core backend metadata: %v", err)
+		return fmt.Errorf("load core backend metadata: %w", err)
 	}
 
 	db, err := sql.Open(dbDriver, dbDSN)
 	if err != nil {
-		log.Fatalf("open database: %v", err)
+		return fmt.Errorf("open database: %w", err)
 	}
 	defer db.Close()
 
 	if err := observeOperation("db", "migration", func() error {
 		return store.ApplyInitialMigration(rootCtx, db, dbDriver)
 	}); err != nil {
-		log.Fatalf("apply database migration: %v", err)
+		return fmt.Errorf("apply database migration: %w", err)
 	}
 
 	repo := store.NewSQLStore(db)
 	acmeHTTP01Verifier, err := lifecycle.NewACMEHTTP01Verifier(acmeHTTP01VerifierCfg.BaseURL)
 	if err != nil {
-		log.Fatalf("create ACME HTTP-01 verifier: %v", err)
+		return fmt.Errorf("create ACME HTTP-01 verifier: %w", err)
 	}
 	svc := lifecycle.NewWithACMEHTTP01VerifierAndAPIKeyPepper(repo, coreRunner, lifecycle.RealClock{}, lifecycle.UUIDGenerator{}, acmeHTTP01Verifier, authCfg.APIKeyPepper)
 	if isProductionEnv(os.Getenv("ANOPKI_ENV")) {
@@ -196,13 +205,13 @@ func main() {
 	}
 	if publicTLSCfg.MaxValidity > 0 {
 		if err := svc.SetPublicTLSMaxValidity(publicTLSCfg.MaxValidity); err != nil {
-			log.Fatalf("set public TLS max validity: %v", err)
+			return fmt.Errorf("set public TLS max validity: %w", err)
 		}
 	}
 	if publicTLSCfg.CAAIssuerDomain != "" {
 		lookup, err := lifecycle.NewDNSCAALookup(publicTLSCfg.CAAResolver, publicTLSCfg.CAALookupTimeout)
 		if err != nil {
-			log.Fatalf("create public TLS CAA lookup: %v", err)
+			return fmt.Errorf("create public TLS CAA lookup: %w", err)
 		}
 		if err := svc.SetPublicTLSCAAPolicy(lifecycle.PublicTLSCAAPolicy{
 			IssuerDomain:             publicTLSCfg.CAAIssuerDomain,
@@ -211,7 +220,7 @@ func main() {
 			AllowDNSSECIndeterminate: publicTLSCfg.AllowDNSSECIndeterminate,
 			Lookup:                   lookup,
 		}); err != nil {
-			log.Fatalf("set public TLS CAA policy: %v", err)
+			return fmt.Errorf("set public TLS CAA policy: %w", err)
 		}
 	}
 	if acmeHTTP01VerifierCfg.BaseURL != "" {
@@ -224,7 +233,7 @@ func main() {
 			Actor: authCfg.BootstrapAPIKeyActor,
 		})
 		if err != nil {
-			log.Fatalf("bootstrap api key: %v", err)
+			return fmt.Errorf("bootstrap api key: %w", err)
 		}
 		logStructured(log.Printf, "bootstrap_api_key.ready", map[string]any{"id": key.ID, "name": key.Name, "actor": key.Actor})
 	}
@@ -232,7 +241,7 @@ func main() {
 	if acmeDefaultsCfg.BootstrapDefaults {
 		acmeHTTPConfig, err = bootstrapACMEDefaults(rootCtx, svc, acmeDefaultsCfg.ValidityPeriod, acmeDefaultsCfg.IssuerKeyRef)
 		if err != nil {
-			log.Fatalf("bootstrap ACME defaults: %v", err)
+			return fmt.Errorf("bootstrap ACME defaults: %w", err)
 		}
 		logStructured(log.Printf, "acme_defaults.ready", map[string]any{
 			"identity_id": acmeHTTPConfig.DefaultIdentityID,
@@ -246,16 +255,17 @@ func main() {
 		logStructured(log.Printf, "acme_nonce_store.enabled", map[string]any{"store": "sql"})
 	}
 	server := httpapi.NewWithAuthAndACME(svc, authCfg.HTTP, acmeHTTPConfig)
+	var workers []func(context.Context)
 	if outboxCfg.Enabled {
 		webhookHandler := lifecycle.NewWebhookOutboxHandler(repo, nil)
 		dispatcher := lifecycle.NewOutboxDispatcher(repo, lifecycle.NewLifecycleOutboxHandlerWithWebhook(webhookHandler), lifecycle.RealClock{}, lifecycle.UUIDGenerator{})
 		worker := lifecycle.NewOutboxWorker(dispatcher, outboxCfg.Interval, outboxCfg.BatchSize, log.Printf)
-		go worker.Run(rootCtx)
+		workers = append(workers, worker.Run)
 		logStructured(log.Printf, "outbox_worker.enabled", map[string]any{"interval": outboxCfg.Interval.String(), "batch": outboxCfg.BatchSize})
 	}
 	if expirationScanCfg.Enabled {
 		worker := lifecycle.NewExpirationScanWorker(svc, expirationScanCfg.Interval, expirationScanCfg.WarningWindow, expirationScanCfg.BatchSize, log.Printf)
-		go worker.Run(rootCtx)
+		workers = append(workers, worker.Run)
 		logStructured(log.Printf, "expiration_scan_worker.enabled", map[string]any{
 			"interval":       expirationScanCfg.Interval.String(),
 			"warning_window": expirationScanCfg.WarningWindow.String(),
@@ -274,8 +284,67 @@ func main() {
 
 	logStructured(log.Printf, "service.listening", map[string]any{"addr": addr})
 	httpServer := newHTTPServer(addr, handler)
-	if err := runServerUntilShutdown(rootCtx, httpServer.ListenAndServe, httpServer.Shutdown, defaultShutdownTimeout, log.Printf); err != nil {
-		log.Fatalf("serve HTTP: %v", err)
+	return serveAndDrain(rootCtx, httpServer, httpServer.ListenAndServe, workers, defaultShutdownTimeout, defaultCleanupTimeout)
+}
+
+// serveAndDrain owns the workers and requests that may still use the database.
+// The signal stops background work immediately, but in-flight handlers retain
+// their normal request context until graceful HTTP shutdown ends.
+func serveAndDrain(ctx context.Context, srv *http.Server, serve func() error, workers []func(context.Context), grace, cleanup time.Duration) error {
+	workerCtx, stopWorkers := context.WithCancel(ctx)
+	defer stopWorkers()
+	requestCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+	srv.BaseContext = func(net.Listener) context.Context { return requestCtx }
+
+	var active sync.WaitGroup
+	var gate sync.Mutex
+	closed := false
+	handler := srv.Handler
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A connection accepted before Close may enter ServeHTTP later.
+		// Serialize admission against the final Wait, including listen errors.
+		gate.Lock()
+		if closed {
+			gate.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		active.Add(1)
+		gate.Unlock()
+		defer active.Done()
+		handler.ServeHTTP(w, r)
+	})
+	for _, worker := range workers {
+		active.Go(func() { worker(workerCtx) })
+	}
+
+	err := runServerUntilShutdown(ctx, serve, srv.Shutdown, grace, log.Printf)
+	gate.Lock()
+	closed = true
+	gate.Unlock()
+	stopWorkers()
+	if err != nil {
+		// Close the client connection before cancellation can unblock the
+		// handler and let it write a response after the grace deadline.
+		err = errors.Join(fmt.Errorf("serve HTTP: %w", err), srv.Close())
+	}
+	cancelRequests()
+
+	// Server.Close does not wait for handlers. In particular, Core's
+	// CommandContext must finish Wait after cancellation before we can exit.
+	drained := make(chan struct{})
+	go func() {
+		active.Wait()
+		close(drained)
+	}()
+	timer := time.NewTimer(cleanup)
+	defer timer.Stop()
+	select {
+	case <-drained:
+		return err
+	case <-timer.C:
+		return errors.Join(err, errors.New("HTTP handlers or workers exceeded cleanup deadline"))
 	}
 }
 

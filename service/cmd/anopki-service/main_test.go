@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1023,4 +1024,155 @@ func TestProductionAllowsACMESafeDefaults(t *testing.T) {
 			t.Fatalf("empty override %q: %#v, %v", empty, cfg, err)
 		}
 	}
+}
+
+// TestShutdownChild is invoked only by the forced-shutdown test. The fallback
+// deadline ensures a regressed service cannot leave an indefinite child behind.
+func TestShutdownChild(t *testing.T) {
+	if os.Getenv("ANOPKI_TEST_SHUTDOWN_CHILD") != "1" {
+		return
+	}
+	time.Sleep(15 * time.Second)
+}
+
+func TestServeAndDrainWaitsForRequestCleanup(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force=%t", force), func(t *testing.T) {
+			bin, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			entered := make(chan struct{})
+			draining := make(chan struct{})
+			finished := make(chan struct{})
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(finished)
+				if !force {
+					close(entered)
+					<-draining
+					if r.Context().Err() != nil {
+						t.Error("live request canceled during grace period")
+					}
+					w.WriteHeader(http.StatusCreated)
+					return
+				}
+
+				// Mirror corecli's CommandContext + Wait path without requiring a Core build.
+				cmd := exec.CommandContext(r.Context(), bin, "-test.run=^TestShutdownChild$") // #nosec G204 -- current test binary only
+				cmd.Env = append(os.Environ(), "ANOPKI_TEST_SHUTDOWN_CHILD=1")
+				if err := cmd.Start(); err != nil {
+					t.Errorf("start child: %v", err)
+					close(entered)
+					return
+				}
+				close(entered)
+				if err := cmd.Wait(); err == nil || cmd.ProcessState == nil || r.Context().Err() == nil {
+					t.Error("expected canceled request and a reaped child")
+				}
+			})
+			srv := newHTTPServer("127.0.0.1:0", handler)
+			srv.RegisterOnShutdown(func() { close(draining) })
+			listener, err := net.Listen("tcp", srv.Addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			grace := 2 * time.Second
+			if force {
+				grace = 50 * time.Millisecond
+			}
+			result := make(chan error, 1)
+			go func() {
+				result <- serveAndDrain(ctx, srv, func() error {
+					return srv.Serve(listener)
+				}, nil, grace, 3*time.Second)
+			}()
+			status := make(chan int, 1)
+			go func() {
+				client := &http.Client{Timeout: 6 * time.Second}
+				resp, err := client.Get("http://" + listener.Addr().String()) // #nosec G107 -- owned loopback listener
+				if err != nil {
+					status <- 0
+					return
+				}
+				resp.Body.Close()
+				status <- resp.StatusCode
+			}()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("handler did not start")
+			}
+			cancel()
+			select {
+			case err = <-result:
+			case <-time.After(5 * time.Second):
+				t.Fatal("shutdown stalled")
+			}
+			select {
+			case <-finished:
+			default:
+				t.Fatal("service returned before handler cleanup")
+			}
+			got := <-status
+			if force {
+				if !errors.Is(err, context.DeadlineExceeded) || got != 0 {
+					t.Fatalf("forced shutdown = (%v, %d), want deadline and closed connection", err, got)
+				}
+			} else if err != nil || got != http.StatusCreated {
+				t.Fatalf("graceful shutdown = (%v, %d), want success and 201", err, got)
+			}
+		})
+	}
+}
+
+func TestServeAndDrainCancelsWorkersOnListenFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		failure := errors.New("listen failed")
+		started := make(chan struct{})
+		stopped := make(chan struct{})
+		worker := func(ctx context.Context) {
+			close(started)
+			<-ctx.Done()
+			time.Sleep(time.Millisecond)
+			close(stopped)
+		}
+		srv := newHTTPServer("", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("late request admitted after shutdown")
+		}))
+		err := serveAndDrain(t.Context(), srv, func() error {
+			<-started
+			return failure
+		}, []func(context.Context){worker}, time.Second, time.Second)
+		if !errors.Is(err, failure) {
+			t.Fatalf("listen error lost: %v", err)
+		}
+		select {
+		case <-stopped:
+		default:
+			t.Fatal("worker still running when service returned")
+		}
+		w := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("late request status = %d, want 503", w.Code)
+		}
+	})
+}
+
+func TestServeAndDrainBoundsUnresponsiveWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		worker := func(context.Context) { <-release }
+		srv := newHTTPServer("", http.NewServeMux())
+		start := time.Now()
+		err := serveAndDrain(t.Context(), srv, func() error { return http.ErrServerClosed },
+			[]func(context.Context){worker}, time.Second, time.Second)
+		if err == nil || !strings.Contains(err.Error(), "cleanup deadline") || time.Since(start) != time.Second {
+			t.Fatalf("unexpected cleanup bound: duration %v, error %v", time.Since(start), err)
+		}
+	})
 }
