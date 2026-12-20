@@ -36,7 +36,7 @@ See the [backend strategy](docs/reference/crypto-backend-strategy.md).
 ## Quick start
 
 Use a clean development shell at the repository root with Go 1.25.11+,
-CMake 3.20+, a C++20 compiler and OpenSSL development libraries.
+CMake 3.20+, Python 3 on PATH, a C++20 compiler and OpenSSL development libraries.
 Choose one platform. The examples use a local SQLite file in `service`.
 
 > Development mode accepts `X-Actor` without credentials. Keep this example on
@@ -97,7 +97,7 @@ and [service configuration](service/README.md) for startup checks and scopes.
 ## Development
 
 Run `ctest --test-dir build -C Debug --output-on-failure` from the root after building.
-Run `go test ./...` from `service`. The full Windows checks also use Python 3 and PowerShell.
+Run `go test ./...` from `service`. The full Windows checks also use PowerShell.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-local.ps1
