@@ -1171,8 +1171,48 @@ func TestServeAndDrainBoundsUnresponsiveWorker(t *testing.T) {
 		start := time.Now()
 		err := serveAndDrain(t.Context(), srv, func() error { return http.ErrServerClosed },
 			[]func(context.Context){worker}, time.Second, time.Second)
-		if err == nil || !strings.Contains(err.Error(), "cleanup deadline") || time.Since(start) != time.Second {
+		if !errors.Is(err, errCleanupDeadline) || time.Since(start) != time.Second {
 			t.Fatalf("unexpected cleanup bound: duration %v, error %v", time.Since(start), err)
 		}
 	})
+}
+
+func TestDatabaseCloseAfterDrain(t *testing.T) {
+	for _, stall := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stall=%t", stall), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				db, err := sql.Open("sqlite", ":memory:")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if err := db.Ping(); err != nil {
+					t.Fatal(err)
+				}
+				release := make(chan struct{})
+				defer close(release)
+				worker := func(ctx context.Context) {
+					<-ctx.Done()
+					if stall {
+						<-release
+					}
+				}
+				failure := errors.New("listen failed")
+				srv := newHTTPServer("", http.NewServeMux())
+				result := func() (result error) {
+					defer func() { result = closeAfterDrain(db, result) }()
+					return serveAndDrain(t.Context(), srv, func() error { return failure }, []func(context.Context){worker}, time.Second, defaultCleanupTimeout)
+				}()
+				if !errors.Is(result, failure) {
+					t.Fatalf("lost listener error: %v", result)
+				}
+				if stall != errors.Is(result, errCleanupDeadline) {
+					t.Fatalf("wrong drain outcome: %v", result)
+				}
+				if err := db.Ping(); (err == nil) != stall {
+					t.Fatalf("database availability after drain: stall=%t, ping=%v", stall, err)
+				}
+			})
+		})
+	}
 }
