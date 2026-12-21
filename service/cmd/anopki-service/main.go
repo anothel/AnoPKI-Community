@@ -136,7 +136,7 @@ func main() {
 	}
 }
 
-func run() error {
+func run() (result error) {
 	startedAt := time.Now().UTC()
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -186,7 +186,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
-	defer db.Close()
+	defer func() { result = closeAfterDrain(db, result) }()
 
 	if err := observeOperation("db", "migration", func() error {
 		return store.ApplyInitialMigration(rootCtx, db, dbDriver)
@@ -287,6 +287,20 @@ func run() error {
 	return serveAndDrain(rootCtx, httpServer, httpServer.ListenAndServe, workers, defaultShutdownTimeout, defaultCleanupTimeout)
 }
 
+var errCleanupDeadline = errors.New("HTTP handlers or workers exceeded cleanup deadline")
+
+func closeAfterDrain(db *sql.DB, result error) error {
+	// main exits nonzero on an incomplete drain. Leave the pool to process
+	// teardown rather than close it under active handlers or workers.
+	if errors.Is(result, errCleanupDeadline) {
+		return result
+	}
+	if err := db.Close(); err != nil {
+		return errors.Join(result, fmt.Errorf("close database: %w", err))
+	}
+	return result
+}
+
 // serveAndDrain owns the workers and requests that may still use the database.
 // The signal stops background work immediately, but in-flight handlers retain
 // their normal request context until graceful HTTP shutdown ends.
@@ -344,7 +358,7 @@ func serveAndDrain(ctx context.Context, srv *http.Server, serve func() error, wo
 	case <-drained:
 		return err
 	case <-timer.C:
-		return errors.Join(err, errors.New("HTTP handlers or workers exceeded cleanup deadline"))
+		return errors.Join(err, errCleanupDeadline)
 	}
 }
 
