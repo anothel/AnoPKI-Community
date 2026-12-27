@@ -577,6 +577,15 @@ func TestMemoryStoreWebhookDeliveryTracking(t *testing.T) {
 	testWebhookDeliveryTracking(t, NewMemoryStore())
 }
 
+func TestMemoryTxWebhookDeliveryTracking(t *testing.T) {
+	if err := NewMemoryStore().WithinTx(context.Background(), func(tx Repository) error {
+		testWebhookDeliveryTracking(t, tx)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLStoreWebhookDeliveryTracking(t *testing.T) {
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", ":memory:")
@@ -944,6 +953,28 @@ func testWebhookDeliveryTracking(t *testing.T, repo Repository) {
 	}
 	if updated.Status != domain.JobAttemptSucceeded || updated.AttemptCount != 2 || updated.LastError != "" || !updated.CreatedAt.Equal(now) {
 		t.Fatalf("updated delivery = %#v", updated)
+	}
+
+	// An old worker may finish after another worker has recorded success.
+	for _, status := range []domain.JobAttemptStatus{domain.JobAttemptFailed, domain.JobAttemptSucceeded} {
+		late := updated
+		late.Status = status
+		late.AttemptCount++
+		late.UpdatedAt = now.Add(2 * time.Minute)
+		late.LastAttemptedAt = late.UpdatedAt
+		if status == domain.JobAttemptFailed {
+			late.LastError = "timeout"
+		}
+		if err := repo.UpsertWebhookDelivery(ctx, late); err != nil {
+			t.Fatalf("late %s write: %v", status, err)
+		}
+		got, err := repo.GetWebhookDelivery(ctx, delivery.OutboxMessageID, delivery.EndpointID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != updated {
+			t.Errorf("late %s changed successful delivery: got %#v, want %#v", status, got, updated)
+		}
 	}
 }
 
