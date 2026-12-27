@@ -18,7 +18,7 @@ import (
 
 const action59 = "certificate.renewal_requested"
 
-var bad59 = errors.New("invalid isolated renewal fixture")
+var errBad59 = errors.New("invalid isolated renewal fixture")
 
 // Synthetic validated input only. Reuse the real repository methods, including
 // the audit-chain append and outbox insert, under one SQLStore.WithinTx.
@@ -28,7 +28,7 @@ func effects59(c context.Context, repo Repository, req r.Request, at time.Time) 
 		return "", e
 	}
 	if cert.Status != domain.CertificateValid || !req.Authorized || !req.PolicyValid {
-		return "", bad59
+		return "", errBad59
 	}
 	enrollment := domain.Enrollment{ID: "c59-new", IdentityID: cert.IdentityID, IssuerID: cert.IssuerID, CertificateProfileID: cert.CertificateProfileID, SourceCertificateID: cert.ID, CSRPEM: req.CSRPEM, RequestedNotAfter: req.RequestedNotAfter, RequestedSubject: cert.Subject, Status: domain.EnrollmentPending, CreatedAt: at, UpdatedAt: at}
 	if e = repo.CreateEnrollment(c, enrollment); e != nil {
@@ -54,7 +54,7 @@ func read59(c context.Context, repo Repository, id string, req r.Request) error 
 		return e
 	}
 	if row.ID != "c59-new" || row.SourceCertificateID != req.CertificateID || row.CSRPEM != req.CSRPEM || !row.RequestedNotAfter.Equal(req.RequestedNotAfter) {
-		return bad59
+		return errBad59
 	}
 	return nil
 }
@@ -62,7 +62,7 @@ func counts59(c context.Context, db sqlExecutor, n int) error {
 	for _, q := range []string{"SELECT count(*) FROM enrollments WHERE source_certificate_id='c59-cert'", "SELECT count(*) FROM audit_events WHERE resource_id='c59-new'", "SELECT count(*) FROM outbox_messages WHERE id='c59-msg'"} {
 		var got int
 		if e := db.QueryRowContext(c, q).Scan(&got); e != nil || got != n {
-			return bad59
+			return errBad59
 		}
 	}
 	return nil
@@ -117,14 +117,14 @@ func gate59(id string, port int, approved bool) bool {
 	return approved && regexp.MustCompile("^c59_[a-f0-9]{16}$").MatchString(id) && port >= 1024 && port <= 65535
 }
 
-var injectedPG59 = errors.New("fixture reply discarded after confirmed commit")
+var errInjectedPG59 = errors.New("fixture reply discarded after confirmed commit")
 
 func commitResult59(err error, discard bool) error {
 	if err != nil {
 		return err
 	}
 	if discard {
-		return injectedPG59
+		return errInjectedPG59
 	}
 	return nil
 }
@@ -135,7 +135,7 @@ func TestC59CommitResult(t *testing.T) {
 			t.Fatal("commit failure hidden")
 		}
 	}
-	if commitResult59(nil, false) != nil || commitResult59(nil, true) != injectedPG59 {
+	if commitResult59(nil, false) != nil || commitResult59(nil, true) != errInjectedPG59 {
 		t.Fatal("invalid injection")
 	}
 }
@@ -219,7 +219,7 @@ func (proof fieldCleanup59) valid(g fieldGrant59) bool {
 	return g.valid() && g.Binding == proof.Binding && proof.Stopped && proof.NoSocket && proof.EmptyRoot && proof.Released
 }
 
-var recoveryIncomplete59 = errors.New("fixture recovery incomplete")
+var errRecoveryIncomplete59 = errors.New("fixture recovery incomplete")
 
 // Use the same receipt check on success and after a failed test. Do not
 // propagate the reaper's potentially sensitive diagnostics to the test log.
@@ -228,7 +228,7 @@ func recoverField59(g fieldGrant59, reap func(context.Context, [32]byte) (fieldC
 	defer cancel()
 	proof, err := reap(c, g.Binding)
 	if err != nil || c.Err() != nil || !proof.valid(g) {
-		return fieldCleanup59{}, recoveryIncomplete59
+		return fieldCleanup59{}, errRecoveryIncomplete59
 	}
 	return proof, nil
 }
@@ -247,7 +247,7 @@ type boundedConnector59 struct {
 
 func (b *boundedConnector59) Connect(ctx context.Context) (driver.Conn, error) {
 	if !b.remaining.CompareAndSwap(1, 0) {
-		return nil, bad59
+		return nil, errBad59
 	}
 	return b.Connector.Connect(ctx)
 }
@@ -273,30 +273,30 @@ func seedField59(c context.Context, repo Repository, at time.Time) error {
 	const owner = "c59-owner"
 	cert := domain.Certificate{ID: "c59-cert", IdentityID: "c59-identity", IssuerID: "c59-issuer", CertificateProfileID: "c59-profile", EnrollmentID: "c59-old", SerialNumber: "59", Subject: "CN=c59", Status: domain.CertificateValid, NotBefore: at.Add(-time.Hour), NotAfter: at.Add(time.Hour), CreatedAt: at, UpdatedAt: at}
 	if err := repo.CreateIdentity(c, domain.Identity{ID: cert.IdentityID, Type: domain.IdentityService, Name: cert.IdentityID, Status: domain.IdentityActive, CreatedAt: at, UpdatedAt: at}); err != nil {
-		return bad59
+		return errBad59
 	}
 	if err := repo.CreateIssuer(c, domain.Issuer{ID: cert.IssuerID, Name: cert.IssuerID, Kind: domain.IssuerIntermediateCA, Status: domain.IssuerActive, CertificatePEM: "fixture-only", KeyRef: "fixture-only", CreatedAt: at, UpdatedAt: at}); err != nil {
-		return bad59
+		return errBad59
 	}
 	if err := repo.CreateCertificateProfile(c, domain.CertificateProfile{ID: cert.CertificateProfileID, Name: cert.CertificateProfileID, IssuerID: cert.IssuerID, ValidityPeriodSeconds: 604800, CreatedAt: at, UpdatedAt: at}); err != nil {
-		return bad59
+		return errBad59
 	}
 	if err := repo.CreateEnrollment(c, domain.Enrollment{ID: cert.EnrollmentID, IdentityID: cert.IdentityID, IssuerID: cert.IssuerID, CertificateProfileID: cert.CertificateProfileID, Status: domain.EnrollmentApproved, CreatedAt: at, UpdatedAt: at}); err != nil {
-		return bad59
+		return errBad59
 	}
 	if err := repo.CreateCertificate(c, cert); err != nil {
-		return bad59
+		return errBad59
 	}
 	// Non-hash placeholder: no usable token is generated.
 	if err := repo.CreateAPIKey(c, domain.APIKey{ID: owner, Name: owner, Actor: owner, Status: domain.APIKeyActive, TokenHash: "not-a-token-hash", Scopes: []domain.APIKeyScope{domain.APIKeyScopeWrite}, ExpiresAt: at.Add(10 * time.Minute), CreatedAt: at, UpdatedAt: at}); err != nil {
-		return bad59
+		return errBad59
 	}
 	return nil
 }
-func runField59(t *testing.T, g fieldGrant59, connector driver.Connector, reap func(context.Context, [32]byte) (fieldCleanup59, error)) fieldEvidence59 {
+func runField59(t *testing.T, g fieldGrant59, connector driver.Connector, reap func(context.Context, [32]byte) (fieldCleanup59, error)) (fieldEvidence59, error) {
 	t.Helper()
 	if !g.valid() || connector == nil || reap == nil {
-		t.Fatal("unapproved renewal fixture")
+		return fieldEvidence59{}, errBad59
 	}
 	cleaned := false
 	cleanup := func() (fieldCleanup59, error) {
@@ -344,7 +344,18 @@ func runField59(t *testing.T, g fieldGrant59, connector driver.Connector, reap f
 	if !evidence.complete(g, proof) {
 		t.Fatal("fixture evidence not accepted")
 	}
-	return evidence
+	return evidence, nil
+}
+
+func TestC59StoreUnallocated(t *testing.T) {
+	g := fieldGrant59{ID: "c59_0123456789abcdef", Port: 15432, Binding: [32]byte{1}}
+	reap := func(context.Context, [32]byte) (fieldCleanup59, error) {
+		t.Fatal("unallocated fixture requested cleanup")
+		return fieldCleanup59{}, errRecoveryIncomplete59
+	}
+	if proof, err := runField59(t, g, &boundedConnector59{}, reap); err != errBad59 || proof != (fieldEvidence59{}) {
+		t.Fatal("unapproved store fixture accepted")
+	}
 }
 
 func TestC59FieldSeed(t *testing.T) {
@@ -449,7 +460,7 @@ func TestC59FailureCleanup(t *testing.T) {
 				if err != nil || !proof.valid(g) {
 					t.Fatal("valid recovery rejected")
 				}
-			} else if err != recoveryIncomplete59 || proof != (fieldCleanup59{}) {
+			} else if err != errRecoveryIncomplete59 || proof != (fieldCleanup59{}) {
 				t.Fatal("invalid recovery not isolated")
 			}
 		})
@@ -512,7 +523,7 @@ func observe59(t *testing.T, db *sql.DB, g fieldGrant59, original int, b *bounde
 	probe := func(ex sqlExecutor, i int) error {
 		var ok bool
 		if e := ex.QueryRowContext(c, verify, id, id+"_runner", port, pid[i], pid[1-i]).Scan(&ok); e != nil || !ok {
-			return bad59
+			return errBad59
 		}
 		return nil
 	}
@@ -526,11 +537,11 @@ func observe59(t *testing.T, db *sql.DB, g fieldGrant59, original int, b *bounde
 	validate := func(repo Repository) error {
 		key, e := repo.GetAPIKey(c, req.CredentialID)
 		if e != nil || key.ID != req.CredentialID || key.Status != domain.APIKeyActive || (!key.ExpiresAt.IsZero() && !key.ExpiresAt.After(time.Now())) {
-			return bad59
+			return errBad59
 		}
 		cert, e := repo.GetCertificate(c, req.CertificateID)
 		if e != nil || cert.Status != domain.CertificateValid || !cert.NotAfter.After(time.Now()) || cert.EnrollmentID != "c59-old" {
-			return bad59
+			return errBad59
 		}
 		return nil
 	}
@@ -543,10 +554,10 @@ func observe59(t *testing.T, db *sql.DB, g fieldGrant59, original int, b *bounde
 		defer tx.Rollback()
 		var clean bool
 		if probe(tx, 0) != nil || counts59(c, tx, 0) != nil || validate(sqlRepository{exec: tx, postgres: true}) != nil {
-			return bad59
+			return errBad59
 		}
 		if e = tx.QueryRowContext(c, `SELECT to_regclass('public.renewal_dedup') IS NULL AND NOT EXISTS(SELECT 1 FROM audit_events) AND NOT EXISTS(SELECT 1 FROM outbox_messages)`).Scan(&clean); e != nil || !clean {
-			return bad59
+			return errBad59
 		}
 		if _, e = tx.ExecContext(c, migration59); e != nil {
 			return e
@@ -573,7 +584,7 @@ func observe59(t *testing.T, db *sql.DB, g fieldGrant59, original int, b *bounde
 					return e
 				}
 				if verifyMigration59(c, tx, "pgx") == nil {
-					return bad59
+					return errBad59
 				}
 				if _, e = tx.ExecContext(c, "ROLLBACK TO drift59; RELEASE drift59"); e != nil {
 					return e
@@ -612,7 +623,7 @@ func observe59(t *testing.T, db *sql.DB, g fieldGrant59, original int, b *bounde
 		}
 		defer tx.Rollback()
 		if probe(tx, i) != nil {
-			return result{e: bad59}
+			return result{e: errBad59}
 		}
 		repo := sqlRepository{exec: tx, postgres: true}
 		check := func(context.Context) error { return validate(repo) }
@@ -624,7 +635,7 @@ func observe59(t *testing.T, db *sql.DB, g fieldGrant59, original int, b *bounde
 		}
 		if hold {
 			if a != r.Create {
-				return result{e: bad59}
+				return result{e: errBad59}
 			}
 			close(ready)
 			// Prove actual lock contention before committing the winning transaction.
@@ -635,7 +646,7 @@ func observe59(t *testing.T, db *sql.DB, g fieldGrant59, original int, b *bounde
 				}
 				if blocked {
 					if waiting, err := scopeWait59(c, tx, pid[1], expected.Scope); err != nil || !waiting {
-						return result{e: bad59}
+						return result{e: errBad59}
 					}
 					break
 				}
@@ -663,7 +674,7 @@ func observe59(t *testing.T, db *sql.DB, g fieldGrant59, original int, b *bounde
 	}
 	second := run(1, false)
 	first := <-done
-	if first.a != r.Reconcile || first.id != "" || first.e != injectedPG59 || second.a != r.Replay || second.id != "c59-new" || second.e != nil {
+	if first.a != r.Reconcile || first.id != "" || first.e != errInjectedPG59 || second.a != r.Replay || second.id != "c59-new" || second.e != nil {
 		t.Fatal("concurrency or lost reply failed")
 	}
 	retry := run(0, false)

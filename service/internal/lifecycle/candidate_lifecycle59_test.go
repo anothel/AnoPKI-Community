@@ -19,7 +19,7 @@ type safeIDs59 struct{ next atomic.Uint64 }
 
 func (g *safeIDs59) NewID() string { return fmt.Sprintf("c59-%d", g.next.Add(1)) }
 
-var injectedSQLite59 = fmt.Errorf("fixture reply discarded after confirmed commit: %w", context.DeadlineExceeded)
+var errInjectedSQLite59 = fmt.Errorf("fixture reply discarded after confirmed commit: %w", context.DeadlineExceeded)
 
 type lostReply59 struct{ store.Repository }
 
@@ -27,7 +27,7 @@ func (s lostReply59) WithinTx(c context.Context, fn func(store.Repository) error
 	if e := s.Repository.WithinTx(c, fn); e != nil {
 		return e
 	}
-	return injectedSQLite59
+	return errInjectedSQLite59
 }
 
 func TestC59Lifecycle(t *testing.T)           { fixtureLifecycle59(t, false, false) }
@@ -144,7 +144,7 @@ func fixtureLifecycle59(t *testing.T, parallel, shadow bool) {
 		}
 		lost := New(lostReply59{repo}, &fakeIssuer{}, clock, ids)
 		row, a, err := lost.renew59(c, "operator", cert.ID, req, k)
-		if err != injectedSQLite59 || a != r.Reconcile || row.ID != "" {
+		if err != errInjectedSQLite59 || a != r.Reconcile || row.ID != "" {
 			t.Fatal("uncertain result leaked", a, err)
 		}
 		counts(2)

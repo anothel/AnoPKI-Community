@@ -45,13 +45,13 @@ func (p *pgTrace59) Connect(context.Context) (driver.Conn, error) { return p, ni
 func (p *pgTrace59) Driver() driver.Driver                        { return p }
 func (p *pgTrace59) Open(string) (driver.Conn, error)             { return p, nil }
 func (p *pgTrace59) Close() error                                 { return nil }
-func (p *pgTrace59) Prepare(string) (driver.Stmt, error)          { return nil, bad59 }
+func (p *pgTrace59) Prepare(string) (driver.Stmt, error)          { return nil, errBad59 }
 func (p *pgTrace59) Begin() (driver.Tx, error)                    { p.trace += "B"; return p, nil }
 func (p *pgTrace59) Rollback() error                              { p.trace += "R"; return nil }
 func (p *pgTrace59) Commit() error {
 	p.trace += "C"
 	if p.mode == "commit" {
-		return bad59
+		return errBad59
 	}
 	return nil
 }
@@ -76,20 +76,20 @@ func (p *pgTrace59) ExecContext(_ context.Context, q string, args []driver.Named
 	case q == path59:
 		p.trace += "S"
 		if p.mode == "path" {
-			return nil, bad59
+			return nil, errBad59
 		}
 	case q == "SELECT pg_advisory_xact_lock($1)":
 		p.trace += "L"
 		if p.mode == "lock" {
-			return nil, bad59
+			return nil, errBad59
 		}
 	case strings.HasPrefix(q, "INSERT INTO public.renewal_dedup"):
 		p.trace += "W"
 		if p.mode == "write" {
-			return nil, bad59
+			return nil, errBad59
 		}
 	default:
-		return nil, bad59
+		return nil, errBad59
 	}
 	return driver.RowsAffected(1), nil
 }
@@ -101,7 +101,7 @@ func (p *pgTrace59) QueryContext(_ context.Context, q string, args []driver.Name
 	case q == pin59:
 		p.trace += "P"
 		if len(args) != 2 || args[0].Value != "c59-owner" || args[1].Value != "c59-cert" {
-			return nil, bad59
+			return nil, errBad59
 		}
 		if p.mode == "missing" {
 			return &row59{1, nil}, nil
@@ -113,14 +113,14 @@ func (p *pgTrace59) QueryContext(_ context.Context, q string, args []driver.Name
 	case q == pinProfile59:
 		p.trace += "F"
 		if p.mode == "profile" || len(args) != 1 || args[0].Value != "profile" {
-			return nil, bad59
+			return nil, errBad59
 		}
 		return &row59{1, []driver.Value{"profile"}}, nil
 	case strings.Contains(q, "FROM public.renewal_dedup WHERE scope=$1 FOR UPDATE"):
 		p.trace += "Q"
 		return &row59{4, nil}, nil
 	}
-	return nil, bad59
+	return nil, errBad59
 }
 func TestC59PolicyTransaction(t *testing.T) {
 	for _, tc := range []struct{ mode, want string }{
@@ -141,7 +141,7 @@ func TestC59PolicyTransaction(t *testing.T) {
 					bound = repo
 					p.trace += "A"
 					if tc.mode == "revoked" {
-						return bad59
+						return errBad59
 					}
 					return nil
 				},
@@ -151,11 +151,11 @@ func TestC59PolicyTransaction(t *testing.T) {
 					}
 					p.trace += "E"
 					if tc.mode == "create" {
-						return "", bad59
+						return "", errBad59
 					}
 					return "new", nil
 				},
-				func(context.Context, Repository, string) error { t.Fatal("unexpected replay"); return bad59 })
+				func(context.Context, Repository, string) error { t.Fatal("unexpected replay"); return errBad59 })
 			if p.trace != tc.want {
 				t.Fatalf("trace %s want %s", p.trace, tc.want)
 			}

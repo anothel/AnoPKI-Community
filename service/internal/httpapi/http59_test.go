@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -305,7 +304,11 @@ func checkHTTP59(t *testing.T, ctx context.Context, fault string, field *sql.DB,
 			}
 			return h
 		}
-		committed = race.contend(t, ctx, db, int64(binary.BigEndian.Uint64(expected.Scope[:8])), makeServer, [2]*http.Request{newRequest(csr), newRequest(csr)})
+		lock, err := expected.Scope.LockID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		committed = race.contend(t, ctx, db, lock, makeServer, [2]*http.Request{newRequest(csr), newRequest(csr)})
 		start := time.Now()
 		field = race.fresh(t, ctx)
 		race.sample.Reconnect = time.Since(start)
@@ -442,7 +445,7 @@ func (proof fieldCleanup59) valid(g fieldGrant59) bool {
 	return g.valid() && g.Binding == proof.Binding && proof.Stopped && proof.NoSocket && proof.EmptyRoot && proof.Released
 }
 
-var recoveryIncomplete59 = errors.New("fixture recovery incomplete")
+var errRecoveryIncomplete59 = errors.New("fixture recovery incomplete")
 
 // Use the same receipt check on success and after a failed test. Do not
 // propagate the reaper's potentially sensitive diagnostics to the test log.
@@ -451,7 +454,7 @@ func recoverField59(g fieldGrant59, reap func(context.Context, [32]byte) (fieldC
 	defer cancel()
 	proof, err := callReaper59(c, g.Binding, reap)
 	if err != nil || c.Err() != nil || !proof.valid(g) {
-		return fieldCleanup59{}, recoveryIncomplete59
+		return fieldCleanup59{}, errRecoveryIncomplete59
 	}
 	return proof, nil
 }
@@ -460,11 +463,11 @@ func recoverField59(g fieldGrant59, reap func(context.Context, [32]byte) (fieldC
 // of allowing sync.Once to mark a failed reaper complete with a nil error.
 func callReaper59(ctx context.Context, binding [32]byte, reap func(context.Context, [32]byte) (fieldCleanup59, error)) (proof fieldCleanup59, err error) {
 	if reap == nil {
-		return fieldCleanup59{}, recoveryIncomplete59
+		return fieldCleanup59{}, errRecoveryIncomplete59
 	}
 	defer func() {
 		if recover() != nil {
-			proof, err = fieldCleanup59{}, recoveryIncomplete59
+			proof, err = fieldCleanup59{}, errRecoveryIncomplete59
 		}
 	}()
 	return reap(ctx, binding)
@@ -475,7 +478,7 @@ func TestC59ReaperFailure(t *testing.T) {
 	for _, reap := range []func(context.Context, [32]byte) (fieldCleanup59, error){
 		nil, func(context.Context, [32]byte) (fieldCleanup59, error) { panic("private recovery panic") },
 	} {
-		if proof, err := recoverField59(g, reap); err != recoveryIncomplete59 || proof != (fieldCleanup59{}) {
+		if proof, err := recoverField59(g, reap); err != errRecoveryIncomplete59 || proof != (fieldCleanup59{}) {
 			t.Fatal("reaper failure accepted")
 		}
 	}
@@ -517,6 +520,33 @@ type httpEvidence59 struct {
 	Binding                  [32]byte
 	Verified, Closed, Reaped bool
 	Sample                   raceSample59
+}
+
+func (e httpEvidence59) checked(g fieldGrant59, concurrent bool) (httpEvidence59, error) {
+	if !g.valid() || e.Binding != g.Binding || !e.Verified || !e.Closed || !e.Reaped ||
+		(concurrent && !e.Sample.valid()) {
+		return httpEvidence59{}, errRecoveryIncomplete59
+	}
+	return e, nil
+}
+
+func TestC59HTTPReceipt(t *testing.T) {
+	g := fieldGrant59{ID: "c59_0123456789abcdef", Port: 15432, Approved: true, Binding: [32]byte{1}}
+	e := httpEvidence59{Binding: g.Binding, Verified: true, Closed: true, Reaped: true}
+	if got, err := e.checked(g, false); err != nil || got != e {
+		t.Fatal("complete single-session proof refused")
+	}
+	if got, err := e.checked(g, true); err == nil || got != (httpEvidence59{}) {
+		t.Fatal("missing race sample accepted")
+	}
+	e.Reaped = false
+	for _, proof := range []httpEvidence59{{}, e} {
+		for _, race := range []bool{false, true} {
+			if got, err := proof.checked(g, race); err == nil || got != (httpEvidence59{}) {
+				t.Fatal("incomplete cleanup returned evidence or no error")
+			}
+		}
+	}
 }
 
 // Keep timings relative and exclude connection identities, fixture secrets
@@ -588,7 +618,7 @@ type allocatedHTTP59 struct {
 // the configuration or the separate concurrency allowance is refused.
 func (a *allocatedHTTP59) claim() (func(context.Context, [32]byte) (fieldCleanup59, error), error) {
 	if a == nil || !a.grant.valid() || a.reap == nil || !a.taken.CompareAndSwap(false, true) {
-		return nil, recoveryIncomplete59
+		return nil, errRecoveryIncomplete59
 	}
 	grant, reap := a.grant, a.reap
 	var once sync.Once
@@ -596,12 +626,12 @@ func (a *allocatedHTTP59) claim() (func(context.Context, [32]byte) (fieldCleanup
 	var failure error
 	return func(ctx context.Context, binding [32]byte) (fieldCleanup59, error) {
 		if binding != grant.Binding || ctx == nil || ctx.Err() != nil {
-			return fieldCleanup59{}, recoveryIncomplete59
+			return fieldCleanup59{}, errRecoveryIncomplete59
 		}
 		once.Do(func() {
 			p, err := callReaper59(ctx, binding, reap)
 			if err != nil || ctx.Err() != nil || !p.valid(grant) {
-				failure = recoveryIncomplete59
+				failure = errRecoveryIncomplete59
 				return
 			}
 			proof = p
@@ -613,19 +643,21 @@ func (a *allocatedHTTP59) claim() (func(context.Context, [32]byte) (fieldCleanup
 // Entry for an already provisioned, dedicated field allocation only. The
 // authority must consume the full ID, port and binding in a single operation.
 // No ambient DSN, credentials or default provider is accepted by this test.
-func runAllocatedHTTPRace59(t *testing.T, a *allocatedHTTP59) (result httpEvidence59) {
+func runAllocatedHTTPRace59(t *testing.T, a *allocatedHTTP59) (result httpEvidence59, err error) {
 	t.Helper()
 	reap, err := a.claim()
 	if err != nil {
-		t.Fatal("missing or reused field allocation")
+		return httpEvidence59{}, err
 	}
 	grant, authorize := a.grant, a.authorize
 	defer func() {
 		if _, err := recoverField59(grant, reap); err != nil {
-			t.Error(recoveryIncomplete59)
+			t.Error(errRecoveryIncomplete59)
 		}
-		if t.Failed() || !result.Verified || !result.Closed || !result.Reaped || result.Binding != grant.Binding || !result.Sample.valid() {
+		result, err = result.checked(grant, true)
+		if t.Failed() || err != nil {
 			result = httpEvidence59{}
+			err = errRecoveryIncomplete59
 			if !t.Failed() {
 				t.Error("missing field evidence")
 			}
@@ -637,7 +669,7 @@ func runAllocatedHTTPRace59(t *testing.T, a *allocatedHTTP59) (result httpEviden
 	if err != nil {
 		t.Fatal("isolated HTTP launcher refused")
 	}
-	return run(t)
+	return run(t), nil
 }
 
 func TestC59AllocationRecovery(t *testing.T) {
@@ -677,7 +709,7 @@ func TestC59AllocationRecovery(t *testing.T) {
 					if err != nil || !proof.valid(g) {
 						t.Fatal("matching receipt rejected")
 					}
-				} else if err != recoveryIncomplete59 || proof != (fieldCleanup59{}) {
+				} else if err != errRecoveryIncomplete59 || proof != (fieldCleanup59{}) {
 					t.Fatal("incomplete recovery accepted")
 				}
 			}
@@ -690,8 +722,34 @@ func TestC59AllocationRecovery(t *testing.T) {
 
 // runHTTPField59 requires an isolated launcher, fresh grant, pinned connector
 // and external reaper. Never reuse the two-session scenario cluster or grant.
-func runHTTPField59(t *testing.T, g fieldGrant59, connector driver.Connector, reap func(context.Context, [32]byte) (fieldCleanup59, error)) httpEvidence59 {
-	return runHTTPScenario59(t, g, connector, reap, nil)
+func runHTTPField59(t *testing.T, g fieldGrant59, connector driver.Connector, reap func(context.Context, [32]byte) (fieldCleanup59, error)) (httpEvidence59, error) {
+	t.Helper()
+	if !g.valid() || connector == nil || reap == nil {
+		return httpEvidence59{}, errors.New("unapproved renewal HTTP fixture")
+	}
+	result := runHTTPScenario59(t, g, connector, reap, nil)
+	if t.Failed() {
+		return httpEvidence59{}, errRecoveryIncomplete59
+	}
+	return result.checked(g, false)
+}
+
+func TestC59HTTPUnallocated(t *testing.T) {
+	g := fieldGrant59{ID: "c59_0123456789abcdef", Port: 15432, Binding: [32]byte{1}}
+	reap := func(context.Context, [32]byte) (fieldCleanup59, error) {
+		t.Fatal("unallocated fixture requested cleanup")
+		return fieldCleanup59{}, errRecoveryIncomplete59
+	}
+	if proof, err := runHTTPField59(t, g, &boundedConnector59{}, reap); err == nil || proof != (httpEvidence59{}) {
+		t.Fatal("unapproved single session accepted")
+	}
+	a := &allocatedHTTP59{grant: g, reap: reap, authorize: func(fieldGrant59, int, int) bool {
+		t.Fatal("unapproved race requested authorization")
+		return false
+	}}
+	if proof, err := runAllocatedHTTPRace59(t, a); err != errRecoveryIncomplete59 || proof != (httpEvidence59{}) || a.taken.Load() {
+		t.Fatal("unapproved allocation consumed")
+	}
 }
 
 // cfg must come from pgx.ParseConfig in the isolated launcher. Do not read

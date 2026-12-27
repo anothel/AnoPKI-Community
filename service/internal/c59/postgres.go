@@ -34,6 +34,14 @@ type renewalHooks struct {
 
 var errUncertain = errors.New("renewal outcome requires reconciliation")
 
+// LockID decodes the first eight scope bytes as a signed PostgreSQL bigint.
+// Preserve the sign bit so old and new clients lock exactly the same key.
+func (s Scope) LockID() (int64, error) {
+	var id int64
+	_, err := binary.Decode(s[:8], binary.BigEndian, &id)
+	return id, err
+}
+
 func pgApply(ctx context.Context, tx pgExecutor, r Request, clock func() time.Time, h renewalHooks) (Action, string, error) {
 	if r.Keys == nil {
 		return Legacy, "", nil
@@ -52,7 +60,11 @@ func pgApply(ctx context.Context, tx pgExecutor, r Request, clock func() time.Ti
 		return Reconcile, "", errUncertain
 	}
 	// Collisions serialize unrelated scopes only. Lookup always uses the full digest.
-	if _, e := tx.ExecContext(ctx, pgLock, int64(binary.BigEndian.Uint64(pre.Scope[:8]))); e != nil {
+	lock, err := pre.Scope.LockID()
+	if err != nil {
+		return Reconcile, "", err
+	}
+	if _, e := tx.ExecContext(ctx, pgLock, lock); e != nil {
 		return Reconcile, "", e
 	}
 	if e := h.recheck(ctx); e != nil {
