@@ -3,7 +3,7 @@
 ## Backup Rules
 
 - Back up the database before every schema migration and before issuer, OCSP responder, CRL, or lifecycle-job bulk changes.
-- Back up `schema_migrations`, `audit_events`, `issuers`, `ocsp_responders`, `crl_publications`, `outbox_messages`, `job_attempts`, `webhook_deliveries`, `certificate_issuance_attempts`, `certificates`, `revocations`, and `api_keys` in one consistent database snapshot.
+- Take one consistent snapshot of the entire database. The PostgreSQL recovery drill checks these tables within that snapshot: `schema_migrations`, `identities`, `issuers`, `ocsp_responders`, `notification_endpoints`, `certificate_profiles`, `enrollments`, `certificates`, `certificate_issuance_attempts`, `revocations`, `crl_publications`, `crl_generation_claims`, `audit_events`, `audit_chain_state`, `outbox_messages`, `job_attempts`, `webhook_deliveries`, `api_keys`. Include all other tables in the backup as well.
 - Store issuer and responder private keys in the configured key provider. Database backups must preserve only key references, never private key material.
 - Keep the latest published CRL PEMs from `crl_publications` with the database backup so distribution can be restored without regenerating a different artifact.
 - Keep restore credentials and key-provider recovery credentials outside the restored database.
@@ -20,8 +20,8 @@
 ## Restore Rules
 
 - Restore database first, then verify key-provider access for every active issuer and active OCSP responder.
+- Before starting the first node for a same-version restore, run `SELECT version, checksum, dirty FROM schema_migrations ORDER BY version` on the restored copy. This build requires versions `1` and `2`, each with `dirty=false` (SQLite integer `0`) and the SHA-256 checksum of the exact SQL bytes embedded for that database driver. Stop on any mismatch, missing row or unexpected version. Verify the backup and build before proceeding. Startup can apply migrations. Handle upgrades separately.
 - Run `GET /readyz`, `GET /trust/anchors`, `GET /issuers/{id}/crl`, and a known-good `POST /ocsp` request before re-enabling issuance.
-- Verify `schema_migrations` has version `1`, expected checksum, and `dirty=false`.
 - Verify the newest CRL per issuer is still available and has the expected CRL number.
 - Verify `certificate_issuance_attempts` before retrying failed issuance finalization. If an attempt is `signed`, retry issuance for the same enrollment; the service should finalize from stored signed material.
 - Restart lifecycle workers only after restore checks pass.
@@ -30,12 +30,12 @@
 
 ### Database Loss
 
-1. Stop service nodes and lifecycle workers.
-2. Restore the latest consistent DB backup.
-3. Check `schema_migrations`, active issuers, active OCSP responders, latest CRLs, outbox status, and issuance attempts.
-4. Start one service node.
-5. Run `GET /readyz`, `GET /trust/anchors`, `GET /certificates?expires_within_days=14`, and `GET /operator/expiry-slo`.
-6. Start remaining nodes and workers.
+1. Stop service nodes and lifecycle workers. Keep client traffic and external delivery isolated.
+2. Restore the latest consistent full database backup.
+3. Complete the pre-start migration check in Restore Rules. Check active issuer and responder key access, latest CRLs, audit chain, outbox status and issuance attempts.
+4. Start one isolated node with `ANOPKI_OUTBOX_ENABLED=false` and `ANOPKI_EXPIRATION_SCAN_ENABLED=false`. The outbox worker defaults to enabled. Confirm access with existing authorized credentials before startup. Leave `ANOPKI_BOOTSTRAP_API_KEY` unset and set `ANOPKI_ACME_BOOTSTRAP_DEFAULTS=false` to prevent bootstrap writes.
+5. Run the Restore Rules endpoint checks, then check `GET /certificates?expires_within_days=14` and `GET /operator/expiry-slo`. If any check fails, keep workers and traffic disabled.
+6. After the checks pass, restore the approved worker settings, restart the first node and start the remaining nodes. Verify readiness and delivery state before reopening traffic.
 
 ### Signer Or Key-Provider Loss
 
