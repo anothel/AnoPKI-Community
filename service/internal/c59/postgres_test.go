@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: MPL-2.0
+package renewal
+
+import "testing"
+
+func TestC59LockID(t *testing.T) {
+	for scope, want := range map[Scope]int64{
+		{}: 0,
+		{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xff}: 0x0123456789abcdef,
+		{0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}:       1<<63 - 1,
+		{0x80}: -1 << 63,
+		{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}: -1,
+	} {
+		if got, err := scope.LockID(); err != nil || got != want {
+			t.Fatalf("lock ID %d, want %d, err %v", got, want, err)
+		}
+	}
+}

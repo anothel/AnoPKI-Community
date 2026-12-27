@@ -2043,6 +2043,10 @@ func (s *Service) ScanCertificateExpirations(ctx context.Context, actor string, 
 }
 
 func (s *Service) createCertificateReplacementEnrollment(ctx context.Context, actor string, certificateID string, csrPEM string, requestedNotAfter time.Time, action string) (domain.Enrollment, error) {
+	return s.replacement59(ctx, actor, certificateID, csrPEM, requestedNotAfter, action, nil)
+}
+
+func (s *Service) replacement59(ctx context.Context, actor string, certificateID string, csrPEM string, requestedNotAfter time.Time, action string, key *renewal59) (domain.Enrollment, error) {
 	if isBlank(certificateID) {
 		return domain.Enrollment{}, domain.ErrInvalidRequest
 	}
@@ -2119,49 +2123,96 @@ func (s *Service) createCertificateReplacementEnrollment(ctx context.Context, ac
 	}
 
 	if err := s.repo.WithinTx(ctx, func(repo store.Repository) error {
-		currentCertificate, err := repo.GetCertificate(ctx, certificateID)
-		if err != nil {
-			return err
-		}
-		if currentCertificate.Status != domain.CertificateValid {
-			return domain.ErrInvalidTransition
-		}
-		enrollment.SourceCertificateID = currentCertificate.ID
-		if _, err := repo.GetIdentity(ctx, enrollment.IdentityID); err != nil {
-			return err
-		}
-		if _, err := repo.GetIssuer(ctx, enrollment.IssuerID); err != nil {
-			return err
-		}
-		if enrollment.CertificateProfileID != "" {
-			profile, err := repo.GetCertificateProfile(ctx, enrollment.CertificateProfileID)
+		var currentCertificate domain.Certificate
+		revalidate := func() error {
+			var err error
+			currentCertificate, err = repo.GetCertificate(ctx, certificateID)
 			if err != nil {
 				return err
 			}
-			if profile.IssuerID != enrollment.IssuerID {
-				return domain.ErrInvalidRequest
+			if currentCertificate.Status != domain.CertificateValid {
+				return domain.ErrInvalidTransition
 			}
+			enrollment.SourceCertificateID = currentCertificate.ID
+			if _, err := repo.GetIdentity(ctx, enrollment.IdentityID); err != nil {
+				return err
+			}
+			if _, err := repo.GetIssuer(ctx, enrollment.IssuerID); err != nil {
+				return err
+			}
+			if enrollment.CertificateProfileID != "" {
+				profile, err := repo.GetCertificateProfile(ctx, enrollment.CertificateProfileID)
+				if err != nil {
+					return err
+				}
+				if profile.IssuerID != enrollment.IssuerID {
+					return domain.ErrInvalidRequest
+				}
+			}
+			if key != nil {
+				if currentCertificate.ID != certificateID || currentCertificate.IdentityID != certificate.IdentityID || currentCertificate.IssuerID != certificate.IssuerID || currentCertificate.CertificateProfileID != certificate.CertificateProfileID || currentCertificate.Subject != certificate.Subject || !sameStringSet(currentCertificate.DNSNames, certificate.DNSNames) || !sameStringSet(currentCertificate.IPAddresses, certificate.IPAddresses) {
+					return domain.ErrInvalidTransition
+				}
+				currentIdentity, e := repo.GetIdentity(ctx, enrollment.IdentityID)
+				if e != nil {
+					return e
+				}
+				var currentProfile domain.CertificateProfile
+				if enrollment.CertificateProfileID != "" {
+					currentProfile, e = repo.GetCertificateProfile(ctx, enrollment.CertificateProfileID)
+					if e != nil {
+						return e
+					}
+					if currentProfile.IssuerID != enrollment.IssuerID {
+						return domain.ErrInvalidRequest
+					}
+				}
+				now = s.clock.Now()
+				if e = validateCreateEnrollmentRequest(createReq, now); e != nil {
+					return e
+				}
+				if e = validateEnrollmentProfilePolicy(createReq, currentProfile, csrInfo, now); e != nil {
+					return e
+				}
+				if e = validateEnrollmentIdentityPolicy(createReq, currentIdentity); e != nil {
+					return e
+				}
+				policyEvidenceRefs = policyValidationEvidenceRefs(createReq, currentProfile, currentIdentity)
+				enrollment.CreatedAt = now
+				enrollment.UpdatedAt = now
+			}
+			return nil
 		}
-		if err := repo.CreateEnrollment(ctx, enrollment); err != nil {
+		write := func() error {
+			if err := repo.CreateEnrollment(ctx, enrollment); err != nil {
+				return err
+			}
+			fields := auditFields(
+				"identity_id", enrollment.IdentityID,
+				"issuer_id", enrollment.IssuerID,
+				"enrollment_id", enrollment.ID,
+				"certificate_id", currentCertificate.ID,
+				"serial_number", currentCertificate.SerialNumber,
+				"previous_serial_number", currentCertificate.SerialNumber,
+				"profile_id", enrollment.CertificateProfileID,
+			)
+			if err := addIdentityDeploymentTarget(ctx, repo, enrollment.IdentityID, fields); err != nil {
+				return err
+			}
+			addPolicyDecisionAuditFields(fields, "allow", "enrollment_policy_passed", policyEvidenceRefs)
+			if err := s.createAuditEvent(ctx, repo, actor, action, "enrollment", enrollment.ID, now, fields); err != nil {
+				return err
+			}
+			return s.createOutboxMessage(ctx, repo, action, now, fields)
+		}
+		if key != nil {
+			enrollment.SourceCertificateID = certificateID
+			return key.bind(ctx, repo, actor, &enrollment, s.clock.Now, revalidate, write)
+		}
+		if err := revalidate(); err != nil {
 			return err
 		}
-		fields := auditFields(
-			"identity_id", enrollment.IdentityID,
-			"issuer_id", enrollment.IssuerID,
-			"enrollment_id", enrollment.ID,
-			"certificate_id", currentCertificate.ID,
-			"serial_number", currentCertificate.SerialNumber,
-			"previous_serial_number", currentCertificate.SerialNumber,
-			"profile_id", enrollment.CertificateProfileID,
-		)
-		if err := addIdentityDeploymentTarget(ctx, repo, enrollment.IdentityID, fields); err != nil {
-			return err
-		}
-		addPolicyDecisionAuditFields(fields, "allow", "enrollment_policy_passed", policyEvidenceRefs)
-		if err := s.createAuditEvent(ctx, repo, actor, action, "enrollment", enrollment.ID, now, fields); err != nil {
-			return err
-		}
-		return s.createOutboxMessage(ctx, repo, action, now, fields)
+		return write()
 	}); err != nil {
 		return domain.Enrollment{}, err
 	}
