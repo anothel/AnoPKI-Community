@@ -8,6 +8,8 @@ Identities support machine lifecycle metadata through `owner`, `team`, `service`
 
 The HTTP service applies operational request safety limits. The process uses explicit server timeouts and a 1 MiB default request body limit. OCSP requests are capped at 16 KiB.
 
+On shutdown the service cancels background work and allows up to 10 seconds for HTTP requests to finish. It then allows up to 5 seconds for handlers and workers to return. If cleanup times out, the process exits with an error and leaves database connections to process teardown. Check pending work after restart.
+
 Certificate profiles are first-class service records at:
 
 - `POST /certificate-profiles`
