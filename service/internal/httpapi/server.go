@@ -23,6 +23,7 @@ import (
 )
 
 type Server struct {
+	keyed59    bool
 	service    *lifecycle.Service
 	mux        *http.ServeMux
 	auth       AuthConfig
@@ -1062,6 +1063,10 @@ func (s *Server) renewCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.keyed59 && r.Header.Values("Idempotency-Key") != nil {
+		s.handle59(w, r, req)
+		return
+	}
 	enrollment, err := s.service.RenewCertificate(r.Context(), requestActor(r), r.PathValue("id"), lifecycle.RenewCertificateRequest{
 		CSRPEM:            req.CSRPEM,
 		RequestedNotAfter: req.RequestedNotAfter,
@@ -1307,6 +1312,9 @@ func (s *Server) authenticateRequest(r *http.Request) (context.Context, error) {
 			return ctx, domain.ErrForbidden
 		}
 		ctx := context.WithValue(r.Context(), actorContextKey{}, key.Actor)
+		if s.keyed59 {
+			ctx = context.WithValue(ctx, auth59{}, auth59{key.ID, key.TokenHash})
+		}
 		return lifecycle.WithAPIKeyAuditMetadata(ctx, lifecycle.APIKeyAuditMetadata{
 			ID:          key.ID,
 			Name:        key.Name,
@@ -1635,6 +1643,9 @@ func publicErrorMessage(err error) string {
 }
 
 func statusForError(err error) int {
+	if errors.Is(err, errReconcile59) {
+		return http.StatusServiceUnavailable
+	}
 	var problem *acmeRevocationError
 	if errors.As(err, &problem) {
 		return problem.status
