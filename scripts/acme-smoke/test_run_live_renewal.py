@@ -2,11 +2,14 @@
 import importlib.util
 import os
 import pathlib
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
+
+from fresh_order import order_state, verify_counts, verify_rejection
 
 RUNNER = pathlib.Path(__file__).with_name('run_live_renewal.py')
 
@@ -19,6 +22,68 @@ def load_runner():
 
 
 class RunnerTests(unittest.TestCase):
+    def test_rejection_requires_the_expected_acme_problem(self):
+        response = mock.Mock(status_code=409, headers={'Content-Type': 'application/problem+json'})
+        response.json.return_value = {'type': 'urn:ietf:params:acme:error:malformed', 'status': 409}
+        verify_rejection(response)
+        for field, value in [('status', 400), ('type', 'urn:ietf:params:acme:error:badNonce')]:
+            with mock.patch.dict(response.json.return_value, {field: value}), self.assertRaises(ValueError):
+                verify_rejection(response)
+        response.status_code = 200
+        with self.assertRaises(ValueError):
+            verify_rejection(response)
+
+    def test_elapsed_wait_requires_both_clocks_and_a_running_service(self):
+        runner = load_runner()
+        service = mock.Mock()
+        service.poll.return_value = None
+        with mock.patch.object(runner, 'time') as clock:
+            clock.monotonic.side_effect = [0, 46799, 46800]
+            clock.time.side_effect = [100, 46899, 46900]
+            self.assertEqual(runner.wait_for_renewal(service), 46800)
+            clock.sleep.assert_called_once_with(1)
+        for monotonic, wall in [(1, 46800), (46800, 1), (72000, 72000), (-1, -1)]:
+            with self.subTest(monotonic=monotonic, wall=wall), mock.patch.object(runner, 'time') as clock:
+                clock.monotonic.side_effect = [0, monotonic]
+                clock.time.side_effect = [0, wall]
+                with self.assertRaises(ValueError):
+                    runner.wait_for_renewal(service)
+        service.poll.return_value = 0
+        with self.assertRaises(ValueError):
+            runner.wait_for_renewal(service)
+
+    def test_fresh_order_is_bound_to_its_own_pending_authorization(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE acme_orders(id, account_id, status, requested_dns_names, certificate_id);
+            CREATE TABLE acme_authorizations(id, order_id, identifier_type, identifier_value, status);
+            CREATE TABLE acme_challenges(id, authorization_id, type, token, status, validated_at);
+            CREATE TABLE certificates(id);
+            INSERT INTO certificates VALUES ('leaf');
+            INSERT INTO acme_orders VALUES ('old','account','valid','["edge-01.example.test"]','leaf'),
+                ('new','account','pending','["edge-01.example.test"]','');
+            INSERT INTO acme_authorizations VALUES ('x','old','dns','edge-01.example.test','valid'),
+                ('y','new','dns','edge-01.example.test','pending');
+            INSERT INTO acme_challenges VALUES ('a','x','http-01','one','valid','2026-12-28'),
+                ('b','y','http-01','two','pending',NULL);
+        """)
+        self.assertEqual(order_state(db, 'old')[1][5], 'y')
+        self.assertTrue(verify_counts(db))
+        for mutation in [
+            "UPDATE acme_orders SET account_id='other' WHERE id='new'",
+            "UPDATE acme_authorizations SET order_id='old' WHERE id='y'",
+            "UPDATE acme_challenges SET token='one' WHERE id='b'",
+            "UPDATE acme_authorizations SET status='valid' WHERE id='y'",
+            "UPDATE acme_challenges SET validated_at='now' WHERE id='b'",
+            "INSERT INTO certificates VALUES ('unexpected')",
+        ]:
+            with self.subTest(mutation=mutation):
+                db.execute(mutation)
+                with self.assertRaises(ValueError):
+                    order_state(db, 'old')
+                db.rollback()
+
     def test_ambient_certbot_configuration_rejected_before_client_runs(self):
         runner = load_runner()
         with tempfile.TemporaryDirectory() as tmp:

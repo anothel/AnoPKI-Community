@@ -235,6 +235,24 @@ all other renewal settings and the account files must remain unchanged.
 ARI support is not established. Disabling random sleep only avoids Certbot's
 scheduling delay; it does not change its due-date decision.
 
+Two additional checks are opt-in. Use the same pinned Certbot executable and
+Core arguments as above, on an isolated Linux host. Each run uses a new
+temporary lineage. Neither mode is selected by the default CI command.
+
+- Append `--mode elapsed` for a real 13-hour wait after the initial skip.
+  Reserve at least 14 continuous hours. The runner uses the same ordinary
+  renewal command twice, verifies the original order before the second call,
+  and requires a new valid order, rotated leaf key and advanced lineage.
+  A stopped service, clock discontinuity or missing renewal fails the run.
+- Append `--mode fresh-order` to use the pinned Python ACME client with the
+  newly created Certbot account. It requests a fresh order for the same DNS
+  name, resubmits the old challenge and attempts premature finalization. Both
+  requests must return HTTP 409 with an ACME malformed problem. The old order
+  must stay valid, the new authorization pending and the certificate count one.
+
+Record live outcomes separately from unit tests. Preserve only the sanitized
+result and elapsed time. The runner removes the temporary account and keys.
+
 Use a clean runner with neither `/etc/letsencrypt/cli.ini` nor
 `$XDG_CONFIG_HOME/letsencrypt/cli.ini` (default `~/.config/letsencrypt/cli.ini`).
 The runner refuses these ambient configuration files before invoking Certbot,
