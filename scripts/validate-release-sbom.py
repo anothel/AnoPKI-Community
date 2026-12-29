@@ -5,20 +5,52 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
-# Syft canonicalizes Go /v5 as a PURL subpath, not as /v5 in the name:
-# name=github.com/jackc/pgx/v5, purl=pkg:golang/github.com/jackc/pgx@v5.x.y#v5.
-REQUIRED_MODULES = (
-    ("github.com/jackc/pgx/v5", "pkg:golang/github.com/jackc/pgx@v5.", "#v5"),
-    ("modernc.org/sqlite", "pkg:golang/modernc.org/sqlite@v", ""),
-)
+ROOT = Path(__file__).resolve().parents[1]
+SERVICE = "github.com/anothel/anopki/service"
+PGX = "github.com/jackc/pgx/v5"
+SQLITE = "modernc.org/sqlite"
 
 
 def fail(message: str) -> None:
     print(message, file=sys.stderr)
     raise SystemExit(1)
+
+
+def required_versions() -> dict[str, str]:
+    versions = {SERVICE: "v" + (ROOT / "VERSION").read_text(encoding="utf-8").strip()}
+    modules = (ROOT / "service/go.mod").read_text(encoding="utf-8")
+    for name in (PGX, SQLITE):
+        pins = re.findall(rf"(?m)^[ \t]*{re.escape(name)}[ \t]+(v\S+)", modules)
+        if len(pins) != 1 or (name == PGX and not pins[0].startswith("v5.")):
+            fail(f"missing or ambiguous release dependency pin: {name}")
+        versions[name] = pins[0]
+    return versions
+
+
+def syft_version(data: dict) -> str:
+    try:
+        tools = data["metadata"]["tools"]["components"]
+    except (KeyError, TypeError):
+        fail("release SBOM lacks Syft metadata")
+    if not isinstance(tools, list) or not all(isinstance(t, dict) for t in tools):
+        fail("invalid Syft metadata")
+    syft = [t for t in tools if t.get("name") == "syft"]
+    if (len(syft) != 1 or syft[0].get("type") != "application"
+            or syft[0].get("version") not in ("1.18.1", "1.58.0")):
+        fail("unsupported or ambiguous Syft producer")
+    return syft[0]["version"]
+
+
+def module_purl(name: str, version: str, syft: str) -> str:
+    # The previous generator represented the last Go path segment as a subpath.
+    if syft == "1.18.1" and name in (PGX, SERVICE):
+        parent, suffix = name.rsplit("/", 1)
+        return f"pkg:golang/{parent}@{version}#{suffix}"
+    return f"pkg:golang/{name}@{version}"
 
 
 def validate(path: Path) -> None:
@@ -39,21 +71,14 @@ def validate(path: Path) -> None:
         fail("release SBOM has no catalogued dependencies")
     if not all(isinstance(component, dict) for component in components):
         fail("release SBOM components have invalid shape")
-    def matches(component: dict[str, object], name: str, prefix: str, suffix: str) -> bool:
-        purl = component.get("purl")
-        return (
-            component.get("name") == name
-            and component.get("type") == "library"
-            and isinstance(purl, str)
-            and purl.startswith(prefix)
-            and purl.endswith(suffix)
-        )
-
-    missing = [
-        name
-        for name, prefix, suffix in REQUIRED_MODULES
-        if not any(matches(component, name, prefix, suffix) for component in components)
-    ]
+    producer = syft_version(data)
+    missing = []
+    for name, version in required_versions().items():
+        entries = [c for c in components if c.get("name") == name]
+        if (len(entries) != 1 or entries[0].get("type") != "library"
+                or entries[0].get("version") != version
+                or entries[0].get("purl") != module_purl(name, version, producer)):
+            missing.append(name)
     if missing:
         fail("release SBOM missing shipped Go module inventory: " + ", ".join(missing))
     print(f"release SBOM ok: {len(components)} components")

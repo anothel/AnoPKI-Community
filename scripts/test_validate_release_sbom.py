@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 import sys
@@ -12,12 +13,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "validate-release-sbom.py"
+SERVICE_VERSION = "v" + (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+SERVICE = "github.com/anothel/anopki/service"
 VALID = {
     "bomFormat": "CycloneDX",
     "specVersion": "1.6",
+    "metadata": {"tools": {"components": [{"name": "syft", "type": "application", "version": "1.18.1"}]}},
     "components": [
-        {"type": "library", "name": "github.com/jackc/pgx/v5", "purl": "pkg:golang/github.com/jackc/pgx@v5.9.2#v5"},
-        {"type": "library", "name": "modernc.org/sqlite", "purl": "pkg:golang/modernc.org/sqlite@v1.34.5"},
+        {"type": "library", "name": "github.com/jackc/pgx/v5", "version": "v5.9.2",
+         "purl": "pkg:golang/github.com/jackc/pgx@v5.9.2#v5"},
+        {"type": "library", "name": "modernc.org/sqlite", "version": "v1.34.5",
+         "purl": "pkg:golang/modernc.org/sqlite@v1.34.5"},
+        {"type": "library", "name": SERVICE, "version": SERVICE_VERSION,
+         "purl": f"pkg:golang/github.com/anothel/anopki@{SERVICE_VERSION}#service"},
     ],
 }
 
@@ -41,6 +49,36 @@ def test_valid_inventory_passes() -> None:
     run_case(VALID, 0)
 
 
+def test_pinned_syft_and_service_identity() -> None:
+    current = copy.deepcopy(VALID)
+    current["metadata"]["tools"]["components"][0]["version"] = "1.58.0"
+    for component in current["components"]:
+        component["purl"] = f"pkg:golang/{component['name']}@{component['version']}"
+    run_case(current, 0)
+    run_case({**current, "specVersion": "1.7"}, 1, "identity is invalid")
+    run_case({**current, "metadata": {}}, 1, "Syft")
+    for source in (VALID, current):
+        components = source["components"]
+        run_case({**source, "components": components[:2]}, 1, SERVICE)
+        run_case({**source, "components": components + [components[2]]}, 1, SERVICE)
+        for index, key, value in (
+            (0, "purl", "pkg:golang/github.com/jackc/pgx/v5@v5.9.20"),
+            (1, "version", "v1.34.50"),
+            (2, "version", "UNKNOWN"),
+            (2, "purl", f"pkg:golang/{SERVICE}@v0.1.0-alpha"),
+            (2, "type", "file"),
+        ):
+            bad = copy.deepcopy(source)
+            bad["components"][index][key] = value
+            run_case(bad, 1, components[index]["name"])
+        bad = copy.deepcopy(source)
+        bad["components"][2]["version"] = "v0.1.0-alpha"
+        bad["components"][2]["purl"] = components[2]["purl"].replace(SERVICE_VERSION, "v0.1.0-alpha")
+        run_case(bad, 1, SERVICE)
+    run_case({**current, "components": [VALID["components"][0], *current["components"][1:]]},
+             1, "github.com/jackc/pgx/v5")
+
+
 def test_empty_inventory_fails() -> None:
     run_case({**VALID, "components": []}, 1, "no catalogued dependencies")
 
@@ -57,7 +95,8 @@ def test_missing_pgx_fails() -> None:
 
 
 def test_missing_sqlite_fails() -> None:
-    run_case({**VALID, "components": VALID["components"][:1]}, 1, "modernc.org/sqlite")
+    pgx, _, service = VALID["components"]
+    run_case({**VALID, "components": [pgx, service]}, 1, "modernc.org/sqlite")
 
 
 def test_pgx_wrong_major_or_purl_fails() -> None:
@@ -96,6 +135,7 @@ def test_missing_file_fails() -> None:
 
 if __name__ == "__main__":
     test_valid_inventory_passes()
+    test_pinned_syft_and_service_identity()
     test_empty_inventory_fails()
     test_non_go_inventory_fails()
     test_missing_pgx_fails()
