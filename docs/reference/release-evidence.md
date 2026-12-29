@@ -14,6 +14,7 @@ Verified against GitHub on 2026-11-18:
 | 2026-11-15 signed `v0.1.0-alpha.0` attempt | Artifact build passed, but [run 43684702714](https://github.com/anothel/AnoPKI-Community/actions/runs/43684702714) failed before signing/publication because checkout replaced the local annotated tag ref with its peeled commit. No alpha.0 GitHub Release was published. Preserve the original signed tag. |
 | 2026-11-15 published `v0.1.0-alpha.1` | [GitHub prerelease](https://github.com/anothel/AnoPKI-Community/releases/tag/v0.1.0-alpha.1), published at 07:07:34 UTC, `draft=false`, `prerelease=true`. GitHub-verified signed tag object `f49876ec648b4f0e4ed40d7a8a007b54b32e14a5` peels to `c79fce62ef23bb815a6574e3f8b91c5781ec0273`. [Release run 43687865353](https://github.com/anothel/AnoPKI-Community/actions/runs/43687865353) passed tag, main-ancestry, signing and signature-identity gates. |
 | Subsequent mainline development | Phase 5 evidence through [PR #32](https://github.com/anothel/AnoPKI-Community/pull/32) is development after alpha.1, not a change to its signed artifacts. [Main CI 44201929495](https://github.com/anothel/AnoPKI-Community/actions/runs/44201929495) passed at `28cd7b9a4e02848d9dc37266536f996b361696b1`. [PR #33](https://github.com/anothel/AnoPKI-Community/pull/33) subsequently added audit CI diagnostics; it does not establish remediation of #29. |
+| Subsequent verified history | Verified 2026-12-30: `main` `e63e1cbcacc6f0586200d9c6d6bf030130f7439c` includes merged PRs [#72](https://github.com/anothel/AnoPKI-Community/pull/72)–[#79](https://github.com/anothel/AnoPKI-Community/pull/79), including PKI-29 #75–#79 (SBOM version, build-number separation, audit evidence, version tests, and canonical version validation #79). [Main CI 52596505541](https://github.com/anothel/AnoPKI-Community/actions/runs/52596505541) succeeded. |
 
 Alpha.1 has 65 nonempty assets: 16 original artifacts, their 16 signatures,
 16 certificates and 16 Sigstore bundles, plus `SIGNING-STATUS.txt`. These
@@ -44,7 +45,7 @@ Remaining interoperability and unresolved incidents are tracked in the
 | Authorization boundary | Focused authentication, scope, timeout, redaction, Audit correlation and race regressions | CI `authorization-boundary-drill` and release artifact `anopki-authorization-boundary-verification.tar.gz`. |
 | C++ parser fuzz/sanitizer smoke | Clang/libFuzzer with AddressSanitizer | CI `cpp-fuzz-smoke` job builds CSR, OCSP, and CRL parser targets and runs each for at most 20 seconds. |
 | Community boundary | `scripts/validate-community-boundary.py` | CI `community-boundary` job. |
-| Secret baseline | `scripts/security-baseline-scan.py` | CI `secret-baseline` job and README smoke checklist. |
+| Secret baseline | `scripts/security-baseline-scan.py` | CI `secret-baseline` job and the README [Quick start](../../README.md#quick-start)/[Check the service](../../README.md#check-the-service) steps. |
 | SBOM | `syft` CycloneDX JSON | Release workflow writes `dist/anopki.sbom.cdx.json`. |
 | Artifact signing | `cosign` keyless signing | Tag-only publish job signs checksums, SBOM, and archives; manual dry-runs record signing as skipped. |
 
@@ -82,7 +83,9 @@ the `dist/` directory only to the workflow run.
 Publishing is a separate job limited to a matching `v*` tag push. It requires
 a signed annotated tag whose peeled commit is in the fetched `main` history,
 and the `release` GitHub environment before receiving
-`contents: write` and OIDC permissions. A signed tag pointing to a
+`contents: write` and OIDC permissions. The `release` environment currently has
+no protection rules or required reviewers; configuring environment protection
+and required reviewers is an explicit prerequisite before publishing. A signed tag pointing to a
 never-merged branch or an unreachable commit cannot publish. The tag-only job signs each archive,
 checksum file and JSON manifest with `cosign` keyless signing, retaining `.sig`,
 `.pem` and Sigstore bundle `.sigstore.json` evidence. Before GitHub Release
@@ -93,8 +96,8 @@ step creates a new verified-tag GitHub Release only; if a release for that tag
 already exists, GitHub CLI creation fails rather than overwriting signed assets
 or mutating existing release metadata. A partial or failed publication requires
 manual investigation, never automatic replacement. Dry-runs remain unsigned
-and do not execute the tag-only job. Live signing and environment approval
-are not proven by successful dry-runs.
+and do not execute the tag-only job. Live signing is not proven by successful
+dry-runs.
 
 Container images, OS packages, and Helm charts stay out until a deployment
 target is selected.
@@ -196,8 +199,9 @@ nonzero exits are distinct from missing tests and incomplete package results.
 Sensitivity checks reject recognized sensitive output, while the strict report
 projection excludes all arbitrary output, command prefixes and exception text.
 Failures before the runner starts remain identified by Actions step outcomes.
-Passing repeat runs do not prove that the intermittent failure in Issue #29 is
-fixed.
+Issue #29 closed as completed on 2026-12-05 after 10/10 repeated trials
+passed; the cause remained unreproduced, so passing repeat runs do not prove
+a root-cause fix and residual risk remains.
 
 ## Generic Authorization Boundary Evidence Runner
 

@@ -1,6 +1,6 @@
 # AnoPKI Community Roadmap
 
-Updated: 2026-12-29
+Updated: 2026-12-30
 
 Future work only. Delivered changes and release history belong in the
 [changelog](../CHANGELOG.md) and [release evidence](reference/release-evidence.md).
@@ -11,10 +11,6 @@ Future work only. Delivered changes and release history belong in the
   for a fresh order under [PKI-27](https://anothel.atlassian.net/browse/PKI-27).
   [Issue #21](https://github.com/anothel/AnoPKI-Community/issues/21) closed for
   the [documented HTTP-01 scenarios](acme-client-compatibility.md).
-- [Issue #29](https://github.com/anothel/AnoPKI-Community/issues/29): reproduce
-  and classify audit hash-chain intermittency. Diagnostics do not establish a fix.
-- [Issue #5](https://github.com/anothel/AnoPKI-Community/issues/5): classify
-  PostgreSQL intermittency; later passing runs do not establish remediation.
 - [Issue #31](https://github.com/anothel/AnoPKI-Community/issues/31): separately
   design cross-account ACME revocation authority for all certificate identifiers.
   This authority remains deferred and denied.
