@@ -102,6 +102,13 @@ Examples:
 {"event":"outbox_worker.enabled","interval":"5s","batch":10}
 ```
 
+Packaged services add `internal_version` to `service.listening`. For example,
+release `1.0.0` built by run number 42 of the release workflow logs `1.0.0.42`.
+The public `/version` response, package names and SBOM keep the release version,
+including any prerelease label. A local build with a numeric release version
+defaults to build 0. Unversioned development builds omit this field.
+Use the release workflow run ID, attempt and commit to identify a particular build.
+
 The structured log helper redacts fields whose names contain:
 
 ```text
