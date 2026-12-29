@@ -112,7 +112,7 @@ python scripts\verify-multi-node-reliability.py --out-dir .tmp\multi-node-eviden
 # requires Go 1.25.11+ and proves single-writer issuance, CRL and Outbox lease semantics
 
 python scripts\test_verify_postgres_multi_node_failover.py
-# PostgreSQL multi-node failover drill tests passed: 8
+# PostgreSQL multi-node failover drill tests passed: 13
 
 $env:ANOPKI_POSTGRES_FAILOVER_DSN = "postgres://anopki:anopki@localhost:5432/anopki_test?sslmode=disable"
 python scripts\verify-postgres-multi-node-failover.py --out-dir .tmp\postgres-multi-node-failover-evidence\verify-local

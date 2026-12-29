@@ -86,7 +86,8 @@ Certbot smoke requires Linux/WSL or elevated Windows with certbot installed.
 
 1. Confirm `git status --short` contains only intended files.
 2. Run `git diff --check`.
-3. Run the root README quickstart smoke checklist.
+3. Run the root README [Quick start](../../README.md#quick-start) and
+   [Check the service](../../README.md#check-the-service) steps.
 4. Confirm the Community release checklist:
    - docs validation passed,
    - service contract validation passed,
@@ -152,9 +153,11 @@ matches it, and injects the value into `serviceVersion`.
 
 The publish job is not reachable from `workflow_dispatch`. It runs only for a
 matching `v*` tag push, rejects tags without an embedded PGP or SSH signature,
-and uses the protected `release` environment before write/OIDC permissions are
-available. Configure required reviewers for that environment before any release
-tag is pushed.
+and uses the `release` environment before write/OIDC permissions are
+available. The `release` environment currently has no protection rules or
+required reviewers (the repository ruleset requires zero approving reviews).
+Configuring environment protection and required reviewers is an explicit
+prerequisite before any release tag is pushed.
 
 Verify the running service reports the expected values:
 

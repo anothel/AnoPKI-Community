@@ -170,7 +170,7 @@ skipping. It does not prove ordinary aged-certificate renewal, ARI,
 authorization reuse, key reuse, multi-name renewal, restart recovery,
 or live malicious-protocol requests, public DNS/port-80 routing,
 DNS-01/EAB, production readiness or general RFC 8555 conformance. Signed
-alpha.1 remains unchanged; PostgreSQL intermittency #5 remains separate.
+alpha.1 remains unchanged; PostgreSQL intermittency #5 closed as completed on 2026-12-05 after 10/10 repeated trials passed, with the cause unreproduced and residual risk remaining.
 
 ## lego renewal evidence
 
