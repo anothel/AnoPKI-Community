@@ -146,7 +146,7 @@ if(BUILD_TESTING)
         tests/version_test.cpp
     )
     target_link_libraries(anopki_version_test PRIVATE anopki::core)
-    add_test(NAME anopki.version COMMAND anopki_version_test)
+    add_test(NAME anopki.version COMMAND anopki_version_test "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 
     add_executable(anopki_core_cli_contract_test
         tests/core_cli_contract_test.cpp
