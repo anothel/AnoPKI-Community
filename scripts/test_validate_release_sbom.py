@@ -30,12 +30,21 @@ VALID = {
 }
 
 
-def run_case(payload: object, expected: int, diagnostic: str = "") -> None:
+def run_case(payload: object, expected: int, diagnostic: str = "", *, version: str | None = None) -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "anopki.sbom.cdx.json"
+        root = Path(tmp)
+        script = SCRIPT
+        if version is not None:
+            (root / "VERSION").write_text(version + "\n", encoding="utf-8")
+            (root / "service").mkdir()
+            (root / "service/go.mod").write_bytes((ROOT / "service/go.mod").read_bytes())
+            (root / "scripts").mkdir()
+            script = root / "scripts" / SCRIPT.name
+            script.write_bytes(SCRIPT.read_bytes())
+        path = root / "anopki.sbom.cdx.json"
         path.write_text(json.dumps(payload), encoding="utf-8")
         result = subprocess.run(
-            [sys.executable, str(SCRIPT), str(path)],
+            [sys.executable, str(script), str(path)],
             text=True,
             capture_output=True,
             check=False,
@@ -49,11 +58,27 @@ def test_valid_inventory_passes() -> None:
     run_case(VALID, 0)
 
 
-def test_pinned_syft_and_service_identity() -> None:
+def pinned_inventory(version: str) -> dict:
     current = copy.deepcopy(VALID)
     current["metadata"]["tools"]["components"][0]["version"] = "1.58.0"
+    current["components"][2]["version"] = version
     for component in current["components"]:
         component["purl"] = f"pkg:golang/{component['name']}@{component['version']}"
+    return current
+
+
+def test_public_version_excludes_internal_build_number() -> None:
+    for version in ("1.0.0", "0.1.0-alpha.1"):
+        run_case(pinned_inventory("v" + version), 0, version=version)
+    for internal in ("1.0.0.0", "1.0.0.42"):
+        inventory = pinned_inventory("v" + internal)
+        # Reject even when VERSION, component version and PURL agree.
+        run_case(inventory, 1, "VERSION must be", version=internal)
+        run_case(inventory, 1, SERVICE, version="1.0.0")
+
+
+def test_pinned_syft_and_service_identity() -> None:
+    current = pinned_inventory(SERVICE_VERSION)
     run_case(current, 0)
     run_case({**current, "specVersion": "1.7"}, 1, "identity is invalid")
     run_case({**current, "metadata": {}}, 1, "Syft")
@@ -135,6 +160,7 @@ def test_missing_file_fails() -> None:
 
 if __name__ == "__main__":
     test_valid_inventory_passes()
+    test_public_version_excludes_internal_build_number()
     test_pinned_syft_and_service_identity()
     test_empty_inventory_fails()
     test_non_go_inventory_fails()
