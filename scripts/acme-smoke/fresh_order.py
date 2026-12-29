@@ -64,7 +64,7 @@ def verify_single_issue(base):
         conn.close()
 
 
-def probe(root, base):
+def probe(root, base, stage):
     import josepy as jose
     from acme import client, errors, messages
 
@@ -110,6 +110,7 @@ def probe(root, base):
         account_id, = db.execute('SELECT id FROM acme_accounts').fetchone()
         require(account.uri == base + '/acme/account/' + account_id)
         verify_single_issue(base)
+        stage[0] = 21
         response = post('/acme/new-order', Order(identifiers=[{'type': 'dns', 'value': NAME}]))
         require(response.status_code == 201)
         old, new = order_state(db, original)
@@ -121,11 +122,14 @@ def probe(root, base):
             'openssl', 'req', '-new', '-key', str(root/'config/live'/NAME/'privkey.pem'),
             '-subj', '/CN=' + NAME, '-addext', 'subjectAltName=DNS:' + NAME, '-outform', 'DER'
         ], timeout=15)
+        stage[0] = 22
         rejected('/acme/challenge/' + old[7], ChallengeAck())
         verify_ack(received[-1])
         require(order_state(db, original) == (old, new))
         verify_single_issue(base)
+        stage[0] = 23
         rejected(finalize, Finalize(csr=base64.urlsafe_b64encode(csr).decode().rstrip('=')))
+        stage[0] = 24
         require(order_state(db, original) == (old, new))
         verify_single_issue(base)
         require(verify_counts(db))
@@ -140,7 +144,8 @@ def verify_counts(db):
 
 if __name__ == '__main__':
     os.umask(0o077)
+    stage = [20]
     try:
-        probe(Path(sys.argv[1]).resolve(), sys.argv[2])
+        probe(Path(sys.argv[1]).resolve(), sys.argv[2], stage)
     except Exception:
-        sys.exit('Fresh order verification failed')
+        sys.exit(stage[0])

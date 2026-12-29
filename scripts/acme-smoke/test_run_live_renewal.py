@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
+import contextlib
 import importlib.util
+import io
 import os
 import pathlib
 import sqlite3
@@ -22,6 +24,41 @@ def load_runner():
 
 
 class RunnerTests(unittest.TestCase):
+    def check_cases(self, options, expected, failure=None):
+        runner = load_runner()
+        seen = []
+        output = io.StringIO()
+
+        def exercise(root, certbot, core, stage, mode):
+            seen.append((mode, root, root.is_dir(), any(p.exists() for _, p, *_ in seen)))
+            (root/'private').write_text('fixture')
+            if failure == mode:
+                raise ValueError('private exception text')
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp), \
+                mock.patch.object(runner, 'exercise', exercise), mock.patch.object(os, 'umask'), \
+                mock.patch.object(sys, 'argv', ['runner', 'certbot', 'core', *options]), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            self.assertEqual(runner.main(), 1 if failure else 0)
+            self.assertEqual([m for m, *_ in seen], expected)
+            self.assertEqual(len({p for _, p, *_ in seen}), len(expected))
+            self.assertTrue(all(existed and not overlap and not p.exists() for _, p, existed, overlap in seen))
+            self.assertNotIn('private exception text', output.getvalue())
+            if failure:
+                self.assertNotIn(failure + ' check passed', output.getvalue())
+
+    def test_default_runs_both_short_cases_in_isolation(self):
+        self.check_cases([], ['forced', 'fresh-order'])
+
+    def test_single_mode_only_runs_requested_case(self):
+        for mode in ('forced', 'fresh-order', 'elapsed'):
+            with self.subTest(mode=mode):
+                self.check_cases(['--mode', mode], [mode])
+
+    def test_default_propagates_either_failure_and_cleans_up(self):
+        self.check_cases([], ['forced'], failure='forced')
+        self.check_cases([], ['forced', 'fresh-order'], failure='fresh-order')
+
     @mock.patch('fresh_order.http.client.HTTPConnection')
     def test_probe_checks_both_issue_counters_on_the_fixture_only(self, connect):
         base = 'http://127.0.0.1:8100'

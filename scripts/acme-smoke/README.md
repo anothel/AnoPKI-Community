@@ -211,9 +211,9 @@ core, run from the repository root (Go, Python and OpenSSL required):
 python3 scripts/acme-smoke/run_live_renewal.py .tmp/certbot-venv/bin/certbot build-renewal/anopki-core
 ```
 
-This separate Linux runner keeps one service and local HTTP-01 responder alive
-while Certbot saves and reuses its account and renewal lineage. It allocates
-loopback ports automatically and needs no PowerShell. It performs:
+The default command runs forced renewal followed by the fresh-order check
+described below. Each case gets its own service, HTTP-01 responder, SQLite
+database, Certbot account and lineage on loopback. The first case performs:
 
 1. Initial `certonly --webroot` for `edge-01.example.test`, with a 24-hour
    certificate and the isolated service directory explicitly selected.
@@ -235,10 +235,10 @@ all other renewal settings and the account files must remain unchanged.
 ARI support is not established. Disabling random sleep only avoids Certbot's
 scheduling delay; it does not change its due-date decision.
 
-Two additional checks are opt-in. Use the same pinned Certbot executable and
-Core arguments as above, on an isolated Linux host. Each run uses a new
-temporary lineage. Neither mode is selected by the default CI command.
+To run a single case, append one of these options on an isolated Linux host.
+Only the elapsed-time case requires a separate long-running session.
 
+- Append `--mode forced` for the forced-renewal case alone.
 - Append `--mode elapsed` for a real 13-hour wait after the initial skip.
   Reserve at least 14 continuous hours. The runner uses the same ordinary
   renewal command twice, verifies the original order before the second call,
