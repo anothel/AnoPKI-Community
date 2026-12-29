@@ -40,6 +40,12 @@ def verify_rejection(response):
     require(problem['type'] == 'urn:ietf:params:acme:error:malformed' and problem['status'] == 409)
 
 
+def verify_ack(response):
+    # An empty JWS payload is POST-as-GET. The challenge ACK must encode {}.
+    payload = json.loads(response.request.body)['payload']
+    require(payload == 'e30')
+
+
 def probe(root, base):
     import josepy as jose
     from acme import client, errors, messages
@@ -61,6 +67,11 @@ def probe(root, base):
     class Finalize(jose.JSONObjectWithFields):
         csr: str = jose.field('csr')
 
+    class ChallengeAck(jose.JSONObjectWithFields):
+        def __bool__(self):
+            # ClientNetwork sends an empty payload for false-valued objects.
+            return True
+
     def post(path, obj):
         return network.post(base + path, obj, new_nonce_url=base + '/acme/new-nonce',
                             allow_redirects=False, timeout=15)
@@ -70,7 +81,7 @@ def probe(root, base):
         try:
             post(path, obj)
         except errors.ConflictError:
-            # ClientNetwork raises on 409 before parsing the problem body.
+            # ClientNetwork maps every 409 to ConflictError regardless of the problem type.
             verify_rejection(received[-1])
         else:
             raise ValueError('expected an ACME conflict')
@@ -91,7 +102,8 @@ def probe(root, base):
             'openssl', 'req', '-new', '-key', str(root/'config/live'/NAME/'privkey.pem'),
             '-subj', '/CN=' + NAME, '-addext', 'subjectAltName=DNS:' + NAME, '-outform', 'DER'
         ], timeout=15)
-        rejected('/acme/challenge/' + old[7], jose.JSONObjectWithFields())
+        rejected('/acme/challenge/' + old[7], ChallengeAck())
+        verify_ack(received[-1])
         require(order_state(db, original) == (old, new))
         rejected(finalize, Finalize(csr=base64.urlsafe_b64encode(csr).decode().rstrip('=')))
         require(order_state(db, original) == (old, new))

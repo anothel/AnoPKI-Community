@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from fresh_order import order_state, verify_counts, verify_rejection
+from fresh_order import order_state, verify_ack, verify_counts, verify_rejection
 
 RUNNER = pathlib.Path(__file__).with_name('run_live_renewal.py')
 
@@ -22,6 +22,15 @@ def load_runner():
 
 
 class RunnerTests(unittest.TestCase):
+    def test_challenge_ack_rejects_post_as_get_and_unrelated_payloads(self):
+        response = mock.Mock()
+        response.request.body = b'{"payload":"e30"}'
+        verify_ack(response)
+        for body in (b'{"payload":""}', b'{"payload":"bnVsbA"}', b'{"payload":"W10"}'):
+            response.request.body = body
+            with self.assertRaises(ValueError):
+                verify_ack(response)
+
     def test_rejection_requires_the_expected_acme_problem(self):
         response = mock.Mock(status_code=409, headers={'Content-Type': 'application/problem+json'})
         response.json.return_value = {'type': 'urn:ietf:params:acme:error:malformed', 'status': 409}
