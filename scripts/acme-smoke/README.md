@@ -249,6 +249,8 @@ temporary lineage. Neither mode is selected by the default CI command.
   name, resubmits the old challenge and attempts premature finalization. Both
   requests must return HTTP 409 with an ACME malformed problem. The old order
   must stay valid, the new authorization pending and the certificate count one.
+  Before the second order and after each rejection, the local service must
+  report exactly one successful signing operation for issuance and no errors.
 
 Record live outcomes separately from unit tests. Preserve only the sanitized
 result and elapsed time. The runner removes the temporary account and keys.

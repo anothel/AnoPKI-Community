@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from fresh_order import order_state, verify_ack, verify_counts, verify_rejection
+from fresh_order import order_state, verify_ack, verify_counts, verify_rejection, verify_single_issue
 
 RUNNER = pathlib.Path(__file__).with_name('run_live_renewal.py')
 
@@ -22,6 +22,29 @@ def load_runner():
 
 
 class RunnerTests(unittest.TestCase):
+    @mock.patch('fresh_order.http.client.HTTPConnection')
+    def test_probe_checks_both_issue_counters_on_the_fixture_only(self, connect):
+        base = 'http://127.0.0.1:8100'
+        with self.assertRaises(ValueError):
+            verify_single_issue('http://example.test:8100')
+        connect.assert_not_called()
+        response = connect.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"anopki_operations_total":{"signer:issue:success":1}}'
+        verify_single_issue(base)
+        connect.assert_called_once_with('127.0.0.1', 8100, timeout=10)
+        connect.return_value.request.assert_called_once_with('GET', '/debug/vars')
+        for counters in (b'{}', b'{"signer:issue:success":2}', b'{"signer:issue:success":true}',
+                         b'{"signer:issue:success":1,"signer:issue:error":1}',
+                         b'{"signer:issue:success":1,"signer:issue:error":false}'):
+            response.read.return_value = b'{"anopki_operations_total":' + counters + b'}'
+            with self.subTest(counters=counters), self.assertRaises(ValueError):
+                verify_single_issue(base)
+        response.status = 302
+        with self.assertRaises(ValueError):
+            verify_single_issue(base)
+        self.assertEqual(connect.return_value.close.call_count, 7)
+
     def test_challenge_ack_rejects_post_as_get_and_unrelated_payloads(self):
         response = mock.Mock()
         response.request.body = b'{"payload":"e30"}'

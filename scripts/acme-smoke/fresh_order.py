@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Local ACME protocol probe for a newly created Certbot test lineage."""
 import base64
+import http.client
 import importlib.metadata
 import json
 import os
@@ -44,6 +45,23 @@ def verify_ack(response):
     # An empty JWS payload is POST-as-GET. The challenge ACK must encode {}.
     payload = json.loads(response.request.body)['payload']
     require(payload == 'e30')
+
+
+def verify_single_issue(base):
+    # Read only this fixture's counters, without a proxy or redirects.
+    require(re.fullmatch(r'http://127\.0\.0\.1:[0-9]+', base))
+    conn = http.client.HTTPConnection('127.0.0.1', int(base.rsplit(':', 1)[1]), timeout=10)
+    try:
+        conn.request('GET', '/debug/vars')
+        response = conn.getresponse()
+        require(response.status == 200)
+        counts = json.load(response)['anopki_operations_total']
+        success = counts.get('signer:issue:success')
+        errors = counts.get('signer:issue:error', 0)
+        require(type(success) is int and success == 1)
+        require(type(errors) is int and errors == 0)
+    finally:
+        conn.close()
 
 
 def probe(root, base):
@@ -91,6 +109,7 @@ def probe(root, base):
         original, = first
         account_id, = db.execute('SELECT id FROM acme_accounts').fetchone()
         require(account.uri == base + '/acme/account/' + account_id)
+        verify_single_issue(base)
         response = post('/acme/new-order', Order(identifiers=[{'type': 'dns', 'value': NAME}]))
         require(response.status_code == 201)
         old, new = order_state(db, original)
@@ -105,8 +124,10 @@ def probe(root, base):
         rejected('/acme/challenge/' + old[7], ChallengeAck())
         verify_ack(received[-1])
         require(order_state(db, original) == (old, new))
+        verify_single_issue(base)
         rejected(finalize, Finalize(csr=base64.urlsafe_b64encode(csr).decode().rstrip('=')))
         require(order_state(db, original) == (old, new))
+        verify_single_issue(base)
         require(verify_counts(db))
         require(db.execute('SELECT id, status FROM acme_accounts').fetchall() == [(account_id, 'valid')])
         require(db.execute('SELECT id, certificate_pem FROM certificates').fetchall() == [first[original]])
