@@ -105,7 +105,10 @@ def validate_backend_info(info: dict[str, object]) -> None:
 
 
 def validate_inputs(version: str, commit: str, build_time: str) -> None:
-    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
+    if not re.fullmatch(
+        r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
+        version,
+    ):
         fail("version must be SemVer with an optional prerelease")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
         fail("commit must be an exact 40-character hexadecimal SHA")
