@@ -47,6 +47,8 @@ jobs:
           python-version: "3.x"
       - run: sudo apt-get update && sudo apt-get install -y cmake g++ libssl-dev pkg-config postgresql-client-16
       - uses: anchore/sbom-action/download-syft@v0.17.9
+        with:
+          syft-version: v1.58.0
       - name: Record stable toolchain
         run: |
           go version
@@ -171,7 +173,7 @@ jobs:
       - run: tar -czf "dist/anopki-service-v${VERSION}-linux-amd64.tar.gz" -C dist anopki-service
       - run: tar -czf "dist/anopki-core-v${VERSION}-linux-amd64.tar.gz" -C dist anopki-core
       - name: Generate SBOM while release binaries are available
-        run: syft scan dir:dist -o cyclonedx-json=dist/anopki.sbom.cdx.json
+        run: syft scan dir:dist -o cyclonedx-json@1.6=dist/anopki.sbom.cdx.json
       - name: Reject empty or incomplete release SBOM
         run: python scripts/validate-release-sbom.py dist/anopki.sbom.cdx.json
       - name: Retain SBOM for diagnosis if validation fails
