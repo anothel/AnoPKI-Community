@@ -14,6 +14,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "generate-release-metadata.py"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
+DEFAULT_VERSION = "0.1.0-alpha.0"
+VALID_VERSIONS = (
+    "0.0.0",
+    "0.1.0-alpha.1",
+    "0.1.0-alpha.2",
+    "1.0.0",
+    "1.2.3",
+    "10.20.30",
+    "1.0.0-rc.1",
+)
+INVALID_VERSIONS = (
+    "01.0.0",
+    "1.00.0",
+    "1.0.00",
+    "00.1.2",
+    "1.0.0.42",
+    "1.0",
+    "1.0.0-",
+    "v1.0.0",
+    "1.0.0+42",
+    "\u0660\u0661.\u0660.\u0660",
+    "\u0967.\u0966.\u0966",
+    "\uff11.\uff10.\uff10",
+)
 
 
 def backend_info() -> dict[str, object]:
@@ -41,7 +65,12 @@ def backend_info() -> dict[str, object]:
     }
 
 
-def run_generator(info: dict[str, object], *, commit: str = COMMIT) -> tuple[subprocess.CompletedProcess[str], dict[str, object] | None]:
+def run_generator_details(
+    info: dict[str, object],
+    *,
+    version: str = DEFAULT_VERSION,
+    commit: str = COMMIT,
+) -> tuple[subprocess.CompletedProcess[str], dict[str, object] | None, bool, list[str]]:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         backend = root / "backend.json"
@@ -56,7 +85,7 @@ def run_generator(info: dict[str, object], *, commit: str = COMMIT) -> tuple[sub
                 "--out",
                 str(output),
                 "--version",
-                "0.1.0-alpha.0",
+                version,
                 "--commit",
                 commit,
                 "--build-time",
@@ -67,8 +96,20 @@ def run_generator(info: dict[str, object], *, commit: str = COMMIT) -> tuple[sub
             capture_output=True,
             check=False,
         )
+        output_exists = output.exists()
         payload = json.loads(output.read_text(encoding="utf-8")) if output.is_file() else None
-        return result, payload
+        extra_entries = sorted(path.name for path in root.iterdir() if path.name not in {"backend.json", "release.json"})
+        return result, payload, output_exists, extra_entries
+
+
+def run_generator(
+    info: dict[str, object],
+    *,
+    version: str = DEFAULT_VERSION,
+    commit: str = COMMIT,
+) -> tuple[subprocess.CompletedProcess[str], dict[str, object] | None]:
+    result, payload, _, _ = run_generator_details(info, version=version, commit=commit)
+    return result, payload
 
 
 def test_valid_metadata_passes() -> None:
@@ -123,6 +164,25 @@ def test_non_exact_commit_fails() -> None:
     assert "40-character" in result.stderr
 
 
+def test_valid_canonical_versions_pass() -> None:
+    for version in VALID_VERSIONS:
+        result, payload = run_generator(backend_info(), version=version)
+        assert result.returncode == 0, (version, result.stderr or result.stdout)
+        assert payload is not None, version
+        assert payload["version"] == version, version
+        assert payload["schema_version"] == 1, version
+
+
+def test_invalid_versions_rejected_without_output() -> None:
+    for version in INVALID_VERSIONS:
+        result, payload, output_exists, extra_entries = run_generator_details(backend_info(), version=version)
+        assert result.returncode == 1, (version, result.stdout, result.stderr)
+        assert result.stderr.strip() == "version must be SemVer with an optional prerelease", (version, result.stderr)
+        assert payload is None, version
+        assert output_exists is False, version
+        assert extra_entries == [], (version, extra_entries)
+
+
 def main() -> None:
     test_valid_metadata_passes()
     test_unknown_backend_field_fails()
@@ -130,6 +190,8 @@ def main() -> None:
     test_missing_capability_fails()
     test_wrong_profile_fails()
     test_non_exact_commit_fails()
+    test_valid_canonical_versions_pass()
+    test_invalid_versions_rejected_without_output()
     print("release metadata generator tests ok")
 
 
