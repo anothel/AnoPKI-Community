@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Linux-only, pinned real Certbot forced-renewal evidence. Run at repo root."""
+"""Linux-only Certbot renewal and order checks. Run at the repository root."""
 import argparse
 import contextlib
 import functools
@@ -73,7 +73,20 @@ def renewal_settings(path):
                  and not line.strip().startswith('ari_retry_after ='))
 
 
-def exercise(root, certbot, core, stage):
+def wait_for_renewal(service):
+    # A fresh 24-hour leaf is due at half-life with the pinned Certbot.
+    # Leave a margin and require real elapsed time on both clocks.
+    start, wall = time.monotonic(), time.time()
+    while True:
+        require(service.poll() is None)
+        elapsed = time.monotonic() - start
+        require(0 <= elapsed < 20 * 3600 and abs(time.time() - wall - elapsed) < 60)
+        if elapsed >= 13 * 3600:
+            return int(elapsed)
+        time.sleep(min(30, 13 * 3600 - elapsed))
+
+
+def exercise(root, certbot, core, stage, mode='forced'):
     def run(args, label, cwd=None):
         stage[0] = label
         with (root/f'{label}.log').open('wb') as output:
@@ -88,7 +101,8 @@ def exercise(root, certbot, core, stage):
     require(not any(glob.glob(os.path.expanduser(path)) for path in defaults))
     run([str(certbot), '--version'], 'versions')
     require((root/'versions.log').read_text().strip() == 'certbot 5.6.0')
-    print('Real client: Certbot 5.6.0; ordinary renew skip then forced renew; isolated SQLite', flush=True)
+    require(mode in ('forced', 'elapsed', 'fresh-order'))
+    print(f'Real client: Certbot 5.6.0, {mode} check, isolated SQLite', flush=True)
     run(['go', 'build', '-o', str(root/'anopki-service'), './cmd/anopki-service'], 'service-build', cwd='service')
     webroot = root/'http01-webroot'
     webroot.mkdir()
@@ -160,8 +174,33 @@ def exercise(root, certbot, core, stage):
                 stage[0] = 'ordinary-skip-result'
                 require(b'Certificate not yet due for renewal' in (root/'ordinary-renew.log').read_bytes())
                 print('Ordinary renew: not due; one order, version 1 and account unchanged', flush=True)
-                run([*renew, '--force-renewal'], 'forced-renew')
-                stage[0] = 'forced-renew-evidence'
+                if mode == 'fresh-order':
+                    try:
+                        run([str(certbot.parent/'python'), str(pathlib.Path(__file__).with_name('fresh_order.py')),
+                             str(root), url], 'fresh-order')
+                    except subprocess.CalledProcessError as error:
+                        # Only report a fixed stage, never the client's output.
+                        stage[0] = {20: 'fresh-order-account', 21: 'fresh-order-create',
+                                    22: 'old-challenge', 23: 'early-finalize',
+                                    24: 'fresh-order-state'}.get(error.returncode, 'fresh-order')
+                        raise
+                    require(service.poll() is None and account_state(root) == account)
+                    require(lineage_state(root, 1) == initial_archive)
+                    print('Fresh order: old challenge 409, early finalize 409, orders/authzs/challenges/certs 2/2/2/1, '
+                          'issue success/error unchanged at 1/0, account and lineage unchanged', flush=True)
+                    return
+                if mode == 'elapsed':
+                    stage[0] = 'wait-for-due'
+                    seconds = wait_for_renewal(service)
+                    require(renewal_settings(renewal_config) == saved_config)
+                    require(account_state(root) == account and lineage_state(root, 1) == initial_archive)
+                    with sqlite3.connect(root/'anopki.db') as db:
+                        require(verify_orders(db, 1) == first)
+                    print(f'Elapsed seconds before ordinary renewal: {seconds}', flush=True)
+                    run(renew, 'elapsed-renew')
+                else:
+                    run([*renew, '--force-renewal'], 'forced-renew')
+                stage[0] = mode + '-renew-evidence'
                 require(service.poll() is None and account_state(root) == account)
                 require(renewal_settings(renewal_config) == saved_config)
                 archive = lineage_state(root, 2)
@@ -174,7 +213,7 @@ def exercise(root, certbot, core, stage):
                 for name, content in archive.items():
                     (root/name).write_bytes(content)
                 verify_certificates(root, [next(iter(first.values()))[1], both[new.pop()][1]])
-                print('Forced renew: same account and lineage; two valid orders with fresh HTTP-01 authorizations; archive/live advanced to version 2', flush=True)
+                print(f'{mode} renew: same account and lineage, two valid orders with fresh HTTP-01 authorizations, archive/live advanced to version 2', flush=True)
         finally:
             responder.shutdown()
             thread.join(timeout=5)
@@ -184,18 +223,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('certbot', type=pathlib.Path)
     parser.add_argument('core', type=pathlib.Path)
+    parser.add_argument('--mode', choices=('forced', 'elapsed', 'fresh-order'),
+                        help='Run just one case. Default: forced then fresh-order in separate fixtures.')
     args = parser.parse_args()
     os.umask(0o077)
     stage = ['versions']
     try:
         pathlib.Path('.tmp').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='acme-renewal.', dir=pathlib.Path('.tmp').resolve()) as tmp:
-            exercise(pathlib.Path(tmp), args.certbot.resolve(), args.core.resolve(), stage)
+        for mode in ((args.mode,) if args.mode else ('forced', 'fresh-order')):
+            stage[0] = mode + '-fixture'
+            start = time.monotonic()
+            with tempfile.TemporaryDirectory(prefix='acme-renewal.', dir=pathlib.Path('.tmp').resolve()) as tmp:
+                exercise(pathlib.Path(tmp), args.certbot.resolve(), args.core.resolve(), stage, mode)
+            print(f'{mode} check passed, private state removed ({time.monotonic()-start:.2f}s)', flush=True)
     except Exception:
         # Never print subprocess output, exception details, JWS, DB rows or keys.
         print(f'Real Certbot renewal failed at stage: {stage[0]}', file=sys.stderr)
         return 1
-    print('Real Certbot forced renewal and OpenSSL verification passed; private state removed')
     return 0
 
 

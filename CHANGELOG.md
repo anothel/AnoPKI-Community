@@ -11,7 +11,8 @@ in [release evidence](docs/reference/release-evidence.md#publication-history).
 - Phase 5: real lego and Certbot single-name issuance (PRs #24/#25), two-name
   issuance (#26), Certbot forced renewal (#27), and lego renewal (#28).
   See [client compatibility](docs/acme-client-compatibility.md) for precise
-  modes, environments and limitations; Issue #21 remains open.
+  modes, environments and limitations. Issue #21 closed for those HTTP-01
+  scenarios. PKI-27 tracks elapsed-time renewal and fresh-order authorization.
 - Scoped RFC revocation (#32), following the historical contract-gap evidence
   (#30): issuing-account and matching-certificate-key requests, optional numeric
   reasons, and signed CRL/OCSP evidence. See [revocation](docs/acme-revocation.md).
