@@ -8,11 +8,12 @@ in [release evidence](docs/reference/release-evidence.md#publication-history).
 
 ## Unreleased — after alpha.1
 
-- Verified `main` `e63e1cbcacc6f0586200d9c6d6bf030130f7439c` includes merged
-  #72–#79, including PKI-29 #75–#79: SBOM version, build-number separation,
-  audit evidence, version tests, and canonical version validation (#79).
-  [Main CI run 52596505541](https://github.com/anothel/AnoPKI-Community/actions/runs/52596505541)
-  succeeded.
+- Verified `main` `475d711d8b97d7dde1aae5433bccbb6cfa8ee559` (2026-12-30)
+  includes merged #72–#80, including PKI-29 #75–#79 (SBOM version,
+  build-number separation, audit evidence, version tests, and canonical
+  version validation #79) and docs alignment (#80).
+  [Main CI run 52605540389](https://github.com/anothel/AnoPKI-Community/actions/runs/52605540389)
+  succeeded; the preceding #79 main CI run 52596505541 also succeeded.
 - Phase 5: real lego and Certbot single-name issuance (PRs #24/#25), two-name
   issuance (#26), Certbot forced renewal (#27), and lego renewal (#28).
   See [client compatibility](docs/acme-client-compatibility.md) for precise
