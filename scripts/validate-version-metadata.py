@@ -61,7 +61,8 @@ def main() -> None:
         [
             'VERSION="$(cat VERSION)"',
             'test "${GITHUB_REF_NAME#v}" = "$VERSION"',
-            "-X main.serviceVersion=${VERSION}",
+            "-X main.serviceVersion=${VERSION} -X main.serviceBuildNumber=${GITHUB_RUN_NUMBER} ",
+            "vcs.modified=false",
             "anopki-service-v${VERSION}-linux-amd64.tar.gz",
             "anopki-core-v${VERSION}-linux-amd64.tar.gz",
             "anopki-backend-info.json",

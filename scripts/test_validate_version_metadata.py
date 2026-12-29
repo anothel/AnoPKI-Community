@@ -89,12 +89,34 @@ def test_release_workflow_version_drift_fails() -> None:
     assert "-X main.serviceVersion=${VERSION}" in result.stderr
 
 
+def test_build_number_is_separate_from_public_version() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        copy_version_inputs(root)
+        version = root / "VERSION"
+        version.write_text("1.0.0\n", encoding="utf-8")
+        assert run_validator(root).returncode == 0
+        version.write_text("1.0.0.42\n", encoding="utf-8")
+        assert run_validator(root).returncode == 1
+        version.write_text("1.0.0\n", encoding="utf-8")
+        release = root / ".github/workflows/release.yml"
+        original = release.read_text(encoding="utf-8")
+        for expected, replacement in (
+            ("main.serviceBuildNumber=${GITHUB_RUN_NUMBER}", "main.serviceBuildNumber=0"),
+            ("main.serviceVersion=${VERSION}", "main.serviceVersion=${VERSION}.${GITHUB_RUN_NUMBER}"),
+        ):
+            release.write_text(original.replace(expected, replacement, 1), encoding="utf-8")
+            result = run_validator(root)
+            assert result.returncode == 1 and "serviceBuildNumber" in result.stderr
+
+
 def main() -> None:
     test_current_version_metadata_pass()
     test_prerelease_version_metadata_pass()
     test_invalid_version_format_fails()
     test_missing_version_file_fails()
     test_release_workflow_version_drift_fails()
+    test_build_number_is_separate_from_public_version()
     print("version metadata tests ok")
 
 

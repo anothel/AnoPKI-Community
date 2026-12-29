@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,9 +71,10 @@ const (
 )
 
 var (
-	serviceVersion   = defaultServiceVersion
-	serviceCommit    = defaultServiceCommit
-	serviceBuildTime = defaultServiceBuildTime
+	serviceVersion     = defaultServiceVersion
+	serviceCommit      = defaultServiceCommit
+	serviceBuildTime   = defaultServiceBuildTime
+	serviceBuildNumber = "0"
 )
 
 type outboxConfig struct {
@@ -282,7 +284,7 @@ func run() (result error) {
 		KeyProviderPolicy: communityKeyProviderPolicyMetadata(),
 	})
 
-	logStructured(log.Printf, "service.listening", map[string]any{"addr": addr})
+	logServiceListening(log.Printf, addr, serviceVersion, serviceBuildNumber)
 	httpServer := newHTTPServer(addr, handler)
 	return serveAndDrain(rootCtx, httpServer, httpServer.ListenAndServe, workers, defaultShutdownTimeout, defaultCleanupTimeout)
 }
@@ -360,6 +362,18 @@ func serveAndDrain(ctx context.Context, srv *http.Server, serve func() error, wo
 	case <-timer.C:
 		return errors.Join(err, errCleanupDeadline)
 	}
+}
+
+var buildVersionPattern = regexp.MustCompile(`^((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+
+func logServiceListening(logf func(string, ...any), addr, version, number string) {
+	fields := map[string]any{"addr": addr}
+	// A local build uses zero. Keep prerelease labels on the public version only.
+	base := buildVersionPattern.FindStringSubmatch(version)
+	if n, err := strconv.ParseUint(number, 10, 64); err == nil && strconv.FormatUint(n, 10) == number && base != nil {
+		fields["internal_version"] = base[1] + "." + number
+	}
+	logStructured(logf, "service.listening", fields)
 }
 
 func logStructured(logf func(string, ...any), event string, fields map[string]any) {
