@@ -248,7 +248,8 @@ def write_evidence(output_dir: Path, evidence: dict[str, Any]) -> None:
     lines.extend(f"- `{check['name']}`: `{check['status']}`" for check in evidence["checks"])
     if evidence["blocker"]:
         lines.extend(["", "## Blocker", "", f"`{evidence['blocker']}`"])
-    (output_dir / "audit-integrity-verification.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # The archive consumer compares canonical UTF-8 Markdown byte for byte.
+    (output_dir / "audit-integrity-verification.md").write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
 
 
 def test_status(observed: dict[tuple[str, str], str], package: str, name: str) -> str:
