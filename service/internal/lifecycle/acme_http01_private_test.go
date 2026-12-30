@@ -42,6 +42,7 @@ func TestACMEHTTP01PrivateRangesOpenOnlyListedAddresses(t *testing.T) {
 		"10.20.3.4": true, "::ffff:10.20.3.4": true, "fd12::1": true, "93.184.216.34": true,
 		"10.21.0.1": false, "192.168.0.1": false, "127.0.0.1": false, "169.254.169.254": false,
 		"100.100.100.200": false, "fd00:ec2::254": false, "::1": false, "fe80::1": false, "0.0.0.0": false,
+		"::ffff:10.21.0.1": false, "::ffff:127.0.0.1": false, "::ffff:169.254.169.254": false,
 	} {
 		if got := acmeHTTP01SafeIP(netip.MustParseAddr(ip), allowed...); got != want {
 			t.Errorf("acmeHTTP01SafeIP(%q) = %t, want %t", ip, got, want)

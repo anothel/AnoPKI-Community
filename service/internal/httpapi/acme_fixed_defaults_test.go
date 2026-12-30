@@ -37,7 +37,12 @@ func TestACMEFixedDefaultsLimitProtocolOrders(t *testing.T) {
 		if response.StatusCode != http.StatusCreated && response.StatusCode != http.StatusOK {
 			t.Fatalf("new-account status = %d", response.StatusCode)
 		}
-		body := map[string]any{"identifiers": []map[string]any{{"type": "dns", "value": "edge-01.example.test"}}}
+		name := "edge-01.example.test"
+		if extra["name"] != nil {
+			name = extra["name"].(string)
+			extra = nil
+		}
+		body := map[string]any{"identifiers": []map[string]any{{"type": "dns", "value": name}}}
 		for key, value := range extra {
 			body[key] = value
 		}
@@ -60,6 +65,11 @@ func TestACMEFixedDefaultsLimitProtocolOrders(t *testing.T) {
 		{name: "client picks identity", cfg: config(limited.ID), extra: map[string]any{"identity_id": "other"}},
 		{name: "client picks issuer", cfg: config(limited.ID), extra: map[string]any{"issuer_id": "other"}},
 		{name: "client picks profile", cfg: config(limited.ID), extra: map[string]any{"profile_id": open.ID}},
+		// HTTP-01 proves control of one host, never of every name in a zone.
+		{name: "wildcard", cfg: config(limited.ID), extra: map[string]any{"name": "*.example.test"}},
+		{name: "name with user info", cfg: config(limited.ID), extra: map[string]any{"name": "user@edge-01.example.test"}},
+		{name: "name with path", cfg: config(limited.ID), extra: map[string]any{"name": "other.test/x.example.test"}},
+		{name: "empty label", cfg: config(limited.ID), extra: map[string]any{"name": "a..example.test"}},
 		{name: "name outside profile", cfg: config(excluding.ID)},
 		{name: "profile without DNS limits", cfg: config(open.ID)},
 		{name: "not configured", cfg: ACMEConfig{FixedDefaults: true}, extra: map[string]any{"identity_id": identity.ID, "issuer_id": issuer.ID, "profile_id": limited.ID}},
