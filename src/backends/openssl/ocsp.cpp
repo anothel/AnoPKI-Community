@@ -458,7 +458,7 @@ OCSPIssuerInfo OpenSSLBackend::inspect_ocsp_issuer_pem(
 {
 	const X509Ptr issuer = parse_certificate(issuer_certificate_pem);
 	const std::string normalized_hash_algorithm = normalize_hash_algorithm(hash_algorithm);
-	OCSPCertIDPtr id{OCSP_cert_to_id(message_digest(normalized_hash_algorithm), issuer.get(), issuer.get())};
+	OCSPCertIDPtr id{OCSP_cert_to_id(message_digest(normalized_hash_algorithm), nullptr, issuer.get())};
 	if (!id)
 	{
 		throw_error(kOCSPCreateFailed);
