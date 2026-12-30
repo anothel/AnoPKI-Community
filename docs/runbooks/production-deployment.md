@@ -4,7 +4,8 @@ This guide is the minimum production shape for `AnoPKI`. It assumes a
 trusted operator controls the database, key provider, reverse proxy, and backup
 system.
 Use the [production hardening checklist](production-hardening-checklist.md)
-before any production-like deployment.
+before any production-like deployment. For one Linux server, follow the
+[Linux single-server runbook](linux-single-server.md), which has every command.
 
 ## Required Architecture
 
@@ -21,7 +22,9 @@ before any production-like deployment.
 
 ## Secure Sample Environment
 
-Use placeholders only. Do not commit real values.
+Use placeholders only. Do not commit real values. This example is for Windows,
+where file signing keys are not supported in production. For Linux, use the
+settings in the [Linux single-server runbook](linux-single-server.md#5-configure-and-start).
 
 ```powershell
 $env:ANOPKI_ENV = "production"
@@ -58,6 +61,37 @@ $env:ANOPKI_PUBLIC_TLS_CAA_ALLOW_DNSSEC_INDETERMINATE = "false"
 Only set `ANOPKI_TRUSTED_PROXIES` when the service sits behind a trusted
 proxy that sets `X-Forwarded-For`. Use exact proxy IPs or CIDR ranges.
 
+## File Keys In Production
+
+`AnoPKI` has no HSM, KMS, or PKCS#11 provider yet, and production mode refuses
+key files by default. Without the opt-in below, a production service cannot sign
+certificates, CRLs, or OCSP responses.
+
+Accept this risk before you opt in: whoever controls the service account, the
+host, or an unencrypted backup of the key can copy it and sign certificates
+outside `AnoPKI`. The audit log does not show certificates signed that way.
+
+1. Keep the root CA key off the server. Create an intermediate CA offline and
+   copy only the intermediate key and the OCSP responder key to the host.
+2. Do not register the root as an issuer. `GET /readyz` fails when the key of a
+   registered issuer is absent. Give clients the root certificate separately.
+3. Run the service as its own account on Linux. The opt-in is not supported on
+   Windows.
+4. Make that account the owner of each key file and remove all other access:
+
+   ```sh
+   chown anopki:anopki /etc/anopki/keys/intermediate.key
+   chmod 600 /etc/anopki/keys/intermediate.key
+   ```
+
+5. Set `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true` on every node, then restart.
+6. Check that `GET /readyz` succeeds and that `GET /version` reports
+   `key_provider_policy.file_provider_allowed_in_production` as `true`.
+7. Encrypt key backups and store them apart from database backups.
+
+If a key file may have been copied, treat the intermediate as compromised:
+revoke it at the root, create a new intermediate, and reissue its certificates.
+
 ## Startup Checks
 
 Before allowing traffic, verify:
@@ -69,8 +103,10 @@ Before allowing traffic, verify:
 4. `GET /trust/anchors` returns expected trust anchors.
 5. `GET /issuers/{id}/crl` returns the latest CRL for every active issuer.
 6. A known-good OCSP request returns `successful`.
-7. `POST /audit-events/repair/issuance` returns zero repairs after restore or
-   migration checks.
+7. `GET /audit-events/integrity` reports `valid=true`.
+
+`POST /audit-events/repair/issuance` is not a check: it writes missing audit
+events. Do not call it while the audit chain is invalid.
 
 ## Deployment Steps
 
@@ -82,8 +118,8 @@ Before allowing traffic, verify:
    non-production issuance profile.
 6. Start remaining nodes.
 7. Confirm outbox and expiration scan workers are running on the intended nodes.
-8. Remove any temporary bootstrap API key from runtime config after operator
-   keys exist.
+8. Disable the bootstrap API key through the API after operator keys exist, then
+   remove it from the runtime config.
 
 ## Do Not Enable In Production
 
@@ -97,5 +133,6 @@ Before allowing traffic, verify:
 ## Rollback
 
 Prefer roll-forward. If rollback is required, follow
+[Roll back](linux-single-server.md#14-roll-back) on a single server, or the
 [Production Recovery Runbook](production-recovery.md). Do not edit
 `schema_migrations` manually and do not replay all outbox rows blindly.

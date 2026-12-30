@@ -41,7 +41,7 @@ func TestC59ReadinessDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := serviceReadiness59(db, "sqlite", store.NewSQLStore(db), core, startupVerifier59())
+	check := serviceReadiness59(db, "sqlite", store.NewSQLStore(db), core, false, startupVerifier59())
 	run := func(q string, args ...any) {
 		t.Helper()
 		if _, err := db.ExecContext(ctx, q, args...); err != nil {

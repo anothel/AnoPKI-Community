@@ -57,7 +57,15 @@ struct ProviderPolicy
 {
 	bool production_mode{false};
 	bool file_provider_available{true};
+	bool allow_file_provider_in_production{false};
 };
+
+// Exportable keys are refused in production. The only exception is the file
+// provider, and only when the operator opted in explicitly.
+[[nodiscard]] inline bool file_exception_applies(const ProviderPolicy &policy, const ProviderMetadata &metadata) noexcept
+{
+	return policy.allow_file_provider_in_production && metadata.provider_class == ProviderClass::file;
+}
 
 struct SigningKeyEvidence
 {

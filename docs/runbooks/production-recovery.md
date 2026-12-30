@@ -1,5 +1,8 @@
 # Production Recovery Runbook
 
+For the commands on one Linux server, use the
+[Linux single-server runbook](linux-single-server.md#11-back-up). This page has the rules and drills.
+
 ## Backup Rules
 
 - Back up the database before every schema migration and before issuer, OCSP responder, CRL, or lifecycle-job bulk changes.
@@ -11,8 +14,8 @@
 ## Rollback Rules
 
 - Do not roll back by editing `schema_migrations` directly.
-- If migration startup fails before `schema_migrations.dirty=false`, restore the pre-migration database snapshot.
-- If migration startup fails after `dirty=false`, treat the new schema as active and roll forward unless a restore test proves rollback preserves audit, CRL, OCSP, and outbox state.
+- Migration runs in one transaction. If it fails, the database keeps its old schema and no `dirty=true` row remains. Fix the cause and start again. If a `dirty=true` row exists, stop and restore the pre-migration snapshot.
+- If migration succeeded, treat the new schema as active. Never start an older version on that database. Versions from 1.0.0 on refuse a newer schema, but `v0.1.0-alpha.1` does not. Restore the pre-migration snapshot instead.
 - Rollback must preserve audit events. Missing audit for issuance can be repaired with `POST /audit-events/repair/issuance`; other missing audit requires incident review.
 - Rollback must preserve issuer `key_ref` and OCSP responder `key_ref`. If a referenced key is unavailable, disable issuance and OCSP responder rotation until key-provider recovery finishes.
 - Rollback must preserve lifecycle outbox state. Do not replay all outbox rows blindly; use dead-letter retry rules below.
@@ -21,7 +24,7 @@
 
 - Restore database first, then verify key-provider access for every active issuer and active OCSP responder.
 - Before starting the first node for a same-version restore, run `SELECT version, checksum, dirty FROM schema_migrations ORDER BY version` on the restored copy. This build requires versions `1` and `2`, each with `dirty=false` (SQLite integer `0`) and the SHA-256 checksum of the exact SQL bytes embedded for that database driver. Stop on any mismatch, missing row or unexpected version. Verify the backup and build before proceeding. Startup can apply migrations. Handle upgrades separately.
-- Run `GET /readyz`, `GET /trust/anchors`, `GET /issuers/{id}/crl`, and a known-good `POST /ocsp` request before re-enabling issuance.
+- Run `GET /readyz`, `GET /trust/anchors`, `GET /issuers/{id}/crl`, `GET /audit-events/integrity`, and a known-good `POST /ocsp` request before re-enabling issuance. A restored database does not contain revocations made after the backup. Revoke those certificates again before you reopen traffic.
 - Verify the newest CRL per issuer is still available and has the expected CRL number.
 - Verify `certificate_issuance_attempts` before retrying failed issuance finalization. If an attempt is `signed`, retry issuance for the same enrollment; the service should finalize from stored signed material.
 - Restart lifecycle workers only after restore checks pass.

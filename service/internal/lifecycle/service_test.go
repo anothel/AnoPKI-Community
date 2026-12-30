@@ -2726,6 +2726,47 @@ func TestCreateIssuerProductionPolicyRejectsFileKey(t *testing.T) {
 	}
 }
 
+func TestProductionPolicyFileKeyOptIn(t *testing.T) {
+	ctx := context.Background()
+	coreClient := &fakeIssuer{ocspResponderValidationResult: corecli.ValidateOCSPResponderResult{Valid: true}}
+	service := New(
+		store.NewMemoryStore(),
+		coreClient,
+		fixedClock{now: time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)},
+		&fakeIDGenerator{},
+	)
+	service.EnableProductionPolicy()
+	if _, err := service.RotateOCSPResponder(ctx, "admin", RotateOCSPResponderRequest{
+		IssuerID: "issuer", Name: "next", CertificatePEM: "responder-pem", KeyRef: "file:/var/lib/anopki/next.key",
+	}); !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Fatalf("RotateOCSPResponder without opt-in = %v, want ErrInvalidRequest", err)
+	}
+	service.AllowProductionFileKeys()
+
+	request := CreateIssuerRequest{
+		Name:           "intermediate-ca",
+		Kind:           domain.IssuerIntermediateCA,
+		CertificatePEM: issuerTestCertificatePEM(t, "issuer"),
+		KeyRef:         "file:/var/lib/anopki/issuer.key",
+	}
+	issuer, err := service.CreateIssuer(ctx, "admin", request)
+	if err != nil {
+		t.Fatalf("CreateIssuer returned error: %v", err)
+	}
+	if _, err := service.CreateOCSPResponder(ctx, "admin", CreateOCSPResponderRequest{
+		IssuerID:       issuer.ID,
+		Name:           "issuer-ocsp",
+		CertificatePEM: "responder-pem",
+		KeyRef:         "file:/var/lib/anopki/ocsp.key",
+	}); err != nil {
+		t.Fatalf("CreateOCSPResponder returned error: %v", err)
+	}
+	request.KeyRef = "pkcs11:token=ca;object=issuer"
+	if _, err := service.CreateIssuer(ctx, "admin", request); !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Fatalf("unsupported provider error = %v, want ErrInvalidRequest", err)
+	}
+}
+
 func TestCreateNotificationEndpointProductionPolicy(t *testing.T) {
 	ctx := context.Background()
 	service := New(

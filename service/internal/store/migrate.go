@@ -42,6 +42,9 @@ func ApplyInitialMigration(ctx context.Context, db *sql.DB, driver string) error
 	if err := createSchemaMigrationsTable(ctx, tx, driver); err != nil {
 		return err
 	}
+	if err := rejectNewerSchema(ctx, tx); err != nil {
+		return err
+	}
 	checksum := migrationChecksum(sqlBytes)
 	applied, err := checkSchemaMigration(ctx, tx, initialMigrationVersion, checksum)
 	if err != nil {
@@ -78,6 +81,9 @@ func CheckInitialMigration(ctx context.Context, db *sql.DB, driver string) error
 	if err != nil {
 		return fmt.Errorf("read initial migration: %w", err)
 	}
+	if err := rejectNewerSchema(ctx, db); err != nil {
+		return err
+	}
 	applied, err := checkSchemaMigration(ctx, db, initialMigrationVersion, migrationChecksum(sqlBytes))
 	if err != nil {
 		return err
@@ -99,6 +105,19 @@ func CheckInitialMigration(ctx context.Context, db *sql.DB, driver string) error
 	}
 	if !applied {
 		return fmt.Errorf("schema migration version %d is not applied", auditHashChainMigrationVersion)
+	}
+	return nil
+}
+
+// rejectNewerSchema keeps an older binary away from a database that a newer
+// version has already migrated.
+func rejectNewerSchema(ctx context.Context, db sqlExecutor) error {
+	var latest sql.NullInt64
+	if err := db.QueryRowContext(ctx, "SELECT MAX(version) FROM schema_migrations").Scan(&latest); err != nil {
+		return fmt.Errorf("read latest schema version: %w", err)
+	}
+	if latest.Int64 > auditHashChainMigrationVersion {
+		return fmt.Errorf("database schema version %d is newer than this build supports (%d)", latest.Int64, auditHashChainMigrationVersion)
 	}
 	return nil
 }

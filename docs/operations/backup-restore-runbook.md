@@ -1,5 +1,9 @@
 # Backup And Restore Runbook
 
+On one Linux server, back up and restore with the commands in the
+[Linux single-server runbook](../runbooks/linux-single-server.md#11-back-up). The scripts on this page
+are drills on test data. They do not back up your database.
+
 Use [production recovery](../runbooks/production-recovery.md) as the detailed
 restore procedure.
 

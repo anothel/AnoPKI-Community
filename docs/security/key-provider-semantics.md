@@ -8,8 +8,11 @@ decision.
 
 All signing keys are addressed by `key_ref`.
 
-- `file:` and bare filesystem references are local/development only.
-- Production providers must be non-exportable.
+- `file:` and bare filesystem references are for local development by default.
+- Production providers must be non-exportable, with one explicit exception: an
+  operator may allow the file provider with
+  `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true`. No other exportable provider is
+  covered by the exception.
 - Provider selection is separate from backend-adapter selection.
 - Provider failure never triggers an implicit file, provider, adapter, or
   product-profile fallback.
@@ -20,7 +23,7 @@ All signing keys are addressed by `key_ref`.
 
 | Class | Intended use | Exportability | Current implementation |
 | --- | --- | --- | --- |
-| File | Local development and smoke | Exportable | Certificate issuance, CRL generation, and OCSP response signing |
+| File | Local development and smoke; production only by explicit opt-in | Exportable | Certificate issuance, CRL generation, and OCSP response signing |
 | Software token | Contract testing only | Simulated non-exportable metadata | Test target only; not a runtime provider or production evidence |
 | PKCS#11/local HSM | Future production signing | Non-exportable | Not implemented |
 | Cloud KMS | Future Enterprise remote signing | Non-exportable | Not implemented |
@@ -116,7 +119,7 @@ retry/duplicate-signing protocol before integration.
 - `provider.evidence_failed`
 
 Only stable codes and redacted stages such as `resolve`, `open`, `parse`,
-`algorithm`, `binding`, `policy`, `sign`, and `evidence` may leave the provider boundary.
+`permissions`, `algorithm`, `binding`, `policy`, `sign`, and `evidence` may leave the provider boundary.
 Raw paths, PEM data, credentials, PINs, session tokens, and raw provider/OpenSSL
 errors are prohibited.
 
@@ -124,7 +127,10 @@ errors are prohibited.
 
 Production mode fails closed when:
 
-- the selected provider is the exportable file provider,
+- the selected provider is exportable, unless it is the file provider and
+  `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true`,
+- an opted-in key file is not a regular file, or its group or others have any
+  permission on it,
 - provider availability/readiness fails,
 - the key cannot be found or parsed,
 - the requested algorithm is incompatible,
@@ -132,9 +138,18 @@ Production mode fails closed when:
 - the selected backend/profile is incompatible,
 - configuration would require fallback.
 
-`ANOPKI_ENV=production` causes certificate, CRL, and OCSP signing through the
+By default, `ANOPKI_ENV=production` causes certificate, CRL, and OCSP signing through the
 file provider to return `provider.exportability_violation` before the key file
 is opened.
+
+With `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true`, the core checks the opened file
+before it reads the key, and returns `provider.not_ready` at stage `permissions`
+if the check fails. The service applies the same check in `GET /readyz`. The
+service refuses to start if the variable has any value other than `true` or
+`false`. The opt-in is not supported on Windows, where these permission checks
+do not apply. It does not make the key non-exportable: `GET /version` still
+reports the file provider as `exportable`, and the service logs a warning at
+startup.
 
 ## Current Scope Limits
 

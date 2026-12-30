@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,13 +92,18 @@ type expirationScanConfig struct {
 }
 
 type acmeHTTP01VerifierConfig struct {
-	BaseURL string
+	BaseURL       string
+	PrivateRanges []netip.Prefix
 }
 
 type acmeDefaultsConfig struct {
 	BootstrapDefaults bool
 	ValidityPeriod    time.Duration
 	IssuerKeyRef      string
+	// Set by the operator for orders from standard ACME clients.
+	IdentityID string
+	IssuerID   string
+	ProfileID  string
 }
 
 type acmeNonceConfig struct {
@@ -175,6 +181,10 @@ func runWithRenewal59(verify verifyLedger59) (result error) {
 	if err != nil {
 		return fmt.Errorf("load auth config: %w", err)
 	}
+	productionFileKeys, err := loadProductionFileKeyOptIn(os.Getenv("ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION"), runtime.GOOS)
+	if err != nil {
+		return fmt.Errorf("load key provider config: %w", err)
+	}
 	outboxCfg, err := loadOutboxConfig()
 	if err != nil {
 		return fmt.Errorf("load outbox config: %w", err)
@@ -229,13 +239,19 @@ func runWithRenewal59(verify verifyLedger59) (result error) {
 	}
 
 	repo := store.NewSQLStore(db)
-	acmeHTTP01Verifier, err := lifecycle.NewACMEHTTP01Verifier(acmeHTTP01VerifierCfg.BaseURL)
+	acmeHTTP01Verifier, err := lifecycle.NewACMEHTTP01Verifier(acmeHTTP01VerifierCfg.BaseURL, acmeHTTP01VerifierCfg.PrivateRanges...)
 	if err != nil {
 		return fmt.Errorf("create ACME HTTP-01 verifier: %w", err)
 	}
 	svc := lifecycle.NewWithACMEHTTP01VerifierAndAPIKeyPepper(repo, coreRunner, lifecycle.RealClock{}, lifecycle.UUIDGenerator{}, acmeHTTP01Verifier, authCfg.APIKeyPepper)
 	if isProductionEnv(os.Getenv("ANOPKI_ENV")) {
 		svc.EnableProductionPolicy()
+	}
+	if productionFileKeys {
+		svc.AllowProductionFileKeys()
+		logStructured(log.Printf, "key_provider.production_file_keys_allowed", map[string]any{
+			"warning": "signing keys are exportable files on this host",
+		})
 	}
 	if publicTLSCfg.MaxValidity > 0 {
 		if err := svc.SetPublicTLSMaxValidity(publicTLSCfg.MaxValidity); err != nil {
@@ -271,7 +287,10 @@ func runWithRenewal59(verify verifyLedger59) (result error) {
 		}
 		logStructured(log.Printf, "bootstrap_api_key.ready", map[string]any{"id": key.ID, "name": key.Name, "actor": key.Actor})
 	}
-	acmeHTTPConfig := httpapi.ACMEConfig{}
+	acmeHTTPConfig := httpapi.ACMEConfig{FixedDefaults: isProductionEnv(os.Getenv("ANOPKI_ENV"))}
+	if len(acmeHTTP01VerifierCfg.PrivateRanges) != 0 {
+		logStructured(log.Printf, "acme_http01_private_ranges.enabled", map[string]any{"ranges": acmeHTTP01VerifierCfg.PrivateRanges})
+	}
 	if acmeDefaultsCfg.BootstrapDefaults {
 		acmeHTTPConfig, err = bootstrapACMEDefaults(rootCtx, svc, acmeDefaultsCfg.ValidityPeriod, acmeDefaultsCfg.IssuerKeyRef)
 		if err != nil {
@@ -282,6 +301,24 @@ func runWithRenewal59(verify verifyLedger59) (result error) {
 			"issuer_id":   acmeHTTPConfig.DefaultIssuerID,
 			"profile_id":  acmeHTTPConfig.DefaultCertificateProfileID,
 			"validity":    acmeHTTPConfig.DefaultValidityPeriod.String(),
+		})
+	}
+	if acmeDefaultsCfg.IssuerID != "" {
+		if err := svc.ValidateACMEOrderDefaults(rootCtx, acmeDefaultsCfg.IdentityID, acmeDefaultsCfg.IssuerID, acmeDefaultsCfg.ProfileID, acmeDefaultsCfg.ValidityPeriod); err != nil {
+			return fmt.Errorf("check ACME order defaults: %w", err)
+		}
+		acmeHTTPConfig = httpapi.ACMEConfig{
+			DefaultIdentityID:           acmeDefaultsCfg.IdentityID,
+			DefaultIssuerID:             acmeDefaultsCfg.IssuerID,
+			DefaultCertificateProfileID: acmeDefaultsCfg.ProfileID,
+			DefaultValidityPeriod:       acmeDefaultsCfg.ValidityPeriod,
+			FixedDefaults:               true,
+		}
+		logStructured(log.Printf, "acme_orders.enabled", map[string]any{
+			"identity_id": acmeDefaultsCfg.IdentityID,
+			"issuer_id":   acmeDefaultsCfg.IssuerID,
+			"profile_id":  acmeDefaultsCfg.ProfileID,
+			"validity":    acmeDefaultsCfg.ValidityPeriod.String(),
 		})
 	}
 	if acmeNonceCfg.Store == "sql" {
@@ -314,9 +351,9 @@ func runWithRenewal59(verify verifyLedger59) (result error) {
 		Commit:            serviceCommit,
 		BuildTime:         serviceBuildTime,
 		StartedAt:         startedAt,
-		Ready:             serviceReadiness59(db, dbDriver, repo, coreBin, verify),
+		Ready:             serviceReadiness59(db, dbDriver, repo, coreBin, productionFileKeys, verify),
 		Backend:           backendInfo,
-		KeyProviderPolicy: communityKeyProviderPolicyMetadata(),
+		KeyProviderPolicy: communityKeyProviderPolicyMetadata(productionFileKeys),
 	})
 
 	logServiceListening(log.Printf, addr, serviceVersion, serviceBuildNumber)
@@ -445,12 +482,15 @@ func checkLedger59(ctx context.Context, db *sql.DB, driver string, verify verify
 	return nil
 }
 
-func newServiceReadinessCheck(db *sql.DB, driver string, repo store.Repository, coreBin string) func(context.Context) error {
-	return serviceReadiness59(db, driver, repo, coreBin, nil)
+func newServiceReadinessCheck(db *sql.DB, driver string, repo store.Repository, coreBin string, productionFileKeys bool) func(context.Context) error {
+	return serviceReadiness59(db, driver, repo, coreBin, productionFileKeys, nil)
 }
 
-func serviceReadiness59(db *sql.DB, driver string, repo store.Repository, coreBin string, verify verifyLedger59) func(context.Context) error {
-	keyPolicy := keyRefReadinessPolicy{Production: isProductionEnv(os.Getenv("ANOPKI_ENV"))}
+func serviceReadiness59(db *sql.DB, driver string, repo store.Repository, coreBin string, productionFileKeys bool, verify verifyLedger59) func(context.Context) error {
+	keyPolicy := keyRefReadinessPolicy{
+		Production:            isProductionEnv(os.Getenv("ANOPKI_ENV")),
+		AllowFileInProduction: productionFileKeys,
+	}
 	readyDB := databaseReadiness59(db, driver, verify)
 	return func(ctx context.Context) error {
 		if err := readyDB(ctx); err != nil {
@@ -868,7 +908,11 @@ func loadACMEHTTP01VerifierConfig() (acmeHTTP01VerifierConfig, error) {
 			return acmeHTTP01VerifierConfig{}, fmt.Errorf("ANOPKI_ACME_HTTP01_BASE_URL: %w", err)
 		}
 	}
-	return acmeHTTP01VerifierConfig{BaseURL: baseURL}, nil
+	privateRanges, err := lifecycle.ParseACMEHTTP01PrivateRanges(os.Getenv("ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES"))
+	if err != nil {
+		return acmeHTTP01VerifierConfig{}, fmt.Errorf("ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES: %w", err)
+	}
+	return acmeHTTP01VerifierConfig{BaseURL: baseURL, PrivateRanges: privateRanges}, nil
 }
 
 func loadACMEDefaultsConfig() (acmeDefaultsConfig, error) {
@@ -883,8 +927,21 @@ func loadACMEDefaultsConfig() (acmeDefaultsConfig, error) {
 	if err != nil {
 		return acmeDefaultsConfig{}, err
 	}
+	identityID := strings.TrimSpace(os.Getenv("ANOPKI_ACME_IDENTITY_ID"))
+	issuerID := strings.TrimSpace(os.Getenv("ANOPKI_ACME_ISSUER_ID"))
+	profileID := strings.TrimSpace(os.Getenv("ANOPKI_ACME_PROFILE_ID"))
+	configured := identityID != "" || issuerID != "" || profileID != ""
+	if configured && (identityID == "" || issuerID == "" || profileID == "") {
+		return acmeDefaultsConfig{}, fmt.Errorf("ANOPKI_ACME_IDENTITY_ID, ANOPKI_ACME_ISSUER_ID and ANOPKI_ACME_PROFILE_ID must be set together")
+	}
+	if configured && bootstrap {
+		return acmeDefaultsConfig{}, fmt.Errorf("ANOPKI_ACME_BOOTSTRAP_DEFAULTS cannot be combined with ANOPKI_ACME_ISSUER_ID")
+	}
 	return acmeDefaultsConfig{
 		BootstrapDefaults: bootstrap,
+		IdentityID:        identityID,
+		IssuerID:          issuerID,
+		ProfileID:         profileID,
 		ValidityPeriod:    validity,
 		IssuerKeyRef:      envOrDefault("ANOPKI_ACME_BOOTSTRAP_ISSUER_KEY_REF", defaultACMESmokeIssuerKeyRef),
 	}, nil

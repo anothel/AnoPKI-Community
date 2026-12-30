@@ -502,7 +502,7 @@ evidence.
 | Selected adapter | Community OpenSSL adapter | CMake configure output, OpenSSL version, CTest, and Core CLI contracts. |
 | External adapter used | No | Community boundary validation. |
 | Fallback used | No | Configuration and negative boundary tests. |
-| KeyProvider policy | File provider only; exportable; production use rejected; core signing evidence required | `/version`, `anopki-release-metadata.json`, and provider-boundary tests. |
+| KeyProvider policy | File provider only; exportable; production use rejected by default, explicit opt-in only; core signing evidence required | `/version`, `anopki-release-metadata.json`, and provider-boundary tests. |
 
 ## Backend Control Evidence
 

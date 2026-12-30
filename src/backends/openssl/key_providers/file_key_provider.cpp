@@ -17,10 +17,33 @@
 #include <system_error>
 #include <utility>
 
+#if !defined(_WIN32)
+#include <cstdio>
+#include <sys/stat.h>
+#endif
+
 namespace anopki::core::openssl_key_providers
 {
 namespace
 {
+
+// Checks the opened file, not its path, so the file cannot be swapped between
+// the check and the read.
+bool owner_only_file(BIO *bio) noexcept
+{
+#if defined(_WIN32)
+	(void)bio;
+	return false;
+#else
+	std::FILE *file = nullptr;
+	if (BIO_get_fp(bio, &file) <= 0 || file == nullptr)
+	{
+		return false;
+	}
+	struct stat info{};
+	return fstat(fileno(file), &info) == 0 && S_ISREG(info.st_mode) && (info.st_mode & (S_IRWXG | S_IRWXO)) == 0;
+#endif
+}
 
 struct BioDeleter
 {
@@ -433,7 +456,7 @@ SigningKeyHandle FileKeyProvider::acquire(const SigningKeyRequest &request) cons
 	{
 		fail(ProviderErrorCode::unavailable, "availability");
 	}
-	if (request.policy.production_mode && metadata_.exportable)
+	if (request.policy.production_mode && metadata_.exportable && !file_exception_applies(request.policy, metadata_))
 	{
 		fail(ProviderErrorCode::exportability_violation, "policy");
 	}
@@ -459,6 +482,10 @@ SigningKeyHandle FileKeyProvider::acquire(const SigningKeyRequest &request) cons
 	if (!bio)
 	{
 		fail(ProviderErrorCode::not_ready, "open");
+	}
+	if (request.policy.production_mode && !owner_only_file(bio.get()))
+	{
+		fail(ProviderErrorCode::not_ready, "permissions");
 	}
 	EVP_PKEY *key = PEM_read_bio_PrivateKey(bio.get(), nullptr, reject_private_key_password, nullptr);
 	if (key == nullptr)
@@ -487,21 +514,35 @@ SigningKeyHandle FileKeyProvider::acquire(const SigningKeyRequest &request) cons
 	return SigningKeyHandle{key, std::move(evidence)};
 }
 
+namespace
+{
+
+std::string normalized_environment_value(const char *name)
+{
+	const char *value = std::getenv(name);
+	if (value == nullptr)
+	{
+		return {};
+	}
+	const auto is_space = [](unsigned char ch) {
+		return std::isspace(ch) != 0;
+	};
+	std::string normalized = lowercase(value);
+	normalized.erase(normalized.begin(), std::find_if_not(normalized.begin(), normalized.end(), is_space));
+	normalized.erase(std::find_if_not(normalized.rbegin(), normalized.rend(), is_space).base(), normalized.end());
+	return normalized;
+}
+
+} // namespace
+
 ProviderPolicy provider_policy_from_environment() noexcept
 {
 	ProviderPolicy policy;
-	const char *value = std::getenv("ANOPKI_ENV");
-	if (value != nullptr)
-	{
-		std::string normalized = lowercase(value);
-		normalized.erase(normalized.begin(), std::find_if(normalized.begin(), normalized.end(), [](unsigned char ch) {
-			return std::isspace(ch) == 0;
-		}));
-		normalized.erase(std::find_if(normalized.rbegin(), normalized.rend(), [](unsigned char ch) {
-			return std::isspace(ch) == 0;
-		}).base(), normalized.end());
-		policy.production_mode = normalized == "production";
-	}
+	policy.production_mode = normalized_environment_value("ANOPKI_ENV") == "production";
+#if !defined(_WIN32)
+	policy.allow_file_provider_in_production =
+	    normalized_environment_value("ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION") == "true";
+#endif
 	return policy;
 }
 

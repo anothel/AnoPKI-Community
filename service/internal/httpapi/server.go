@@ -99,9 +99,12 @@ type ACMEConfig struct {
 	DefaultIssuerID             string
 	DefaultCertificateProfileID string
 	DefaultValidityPeriod       time.Duration
-	NonceStore                  ACMENonceStore
-	RateLimit                   int
-	RateLimitWindow             time.Duration
+	// FixedDefaults stops protocol clients from choosing the identity, issuer or
+	// profile, and requires the profile to allow every requested name.
+	FixedDefaults   bool
+	NonceStore      ACMENonceStore
+	RateLimit       int
+	RateLimitWindow time.Duration
 }
 
 type ACMENonceStore interface {

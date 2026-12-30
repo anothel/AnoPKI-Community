@@ -8,11 +8,17 @@ this checklist does not make a deployment production-stable by itself.
 - `ANOPKI_ENV=production`
 - `ANOPKI_AUTH_MODE=api_key`
 - `ANOPKI_API_KEY_PEPPER` set to a long random value.
-- `ANOPKI_BOOTSTRAP_API_KEY` empty after durable operator keys exist.
+- `ANOPKI_BOOTSTRAP_API_KEY` empty, and the bootstrap key disabled through the API,
+  after durable operator keys exist.
 - `ANOPKI_ADDR` explicitly set for the intended listener; the default is loopback.
 - `ANOPKI_ACME_BOOTSTRAP_DEFAULTS` empty or `false`; enabled values fail startup.
 - `ANOPKI_ACME_HTTP01_BASE_URL` empty; overrides fail production startup.
 - `ANOPKI_ACME_NONCE_STORE=sql` for multi-node ACME.
+- With ACME: `ANOPKI_ACME_IDENTITY_ID`, `ANOPKI_ACME_ISSUER_ID` and
+  `ANOPKI_ACME_PROFILE_ID` set, and the profile lists only names that ACME
+  clients may have.
+- `ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES` empty, or only the networks of the
+  servers that request certificates.
 
 ## Access And Secrets
 
@@ -29,8 +35,10 @@ this checklist does not make a deployment production-stable by itself.
 
 - PostgreSQL used for shared production state.
 - Database backups encrypted and restore-tested.
-- Issuer and OCSP local file keys are absent; production readiness rejects local
-  file providers until HSM/KMS or PKCS#11 signing exists.
+- Issuer and OCSP local file keys are absent, or
+  `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true` is a recorded decision and the steps in
+  [file keys in production](production-deployment.md#file-keys-in-production)
+  are done.
 - File-key paths excluded from audit metadata, SIEM export, and support bundles.
 
 ## Verification
@@ -46,7 +54,7 @@ this checklist does not make a deployment production-stable by itself.
 
 ## Open Gaps To Accept
 
-- File-provider signing is isolated and rejected in production, but no real non-exportable HSM/KMS/PKCS#11 provider is implemented.
+- File-provider signing is isolated and rejected in production by default, but no real non-exportable HSM/KMS/PKCS#11 provider is implemented.
 - The local Audit hash chain is implemented, but independent external anchoring and SIEM export remain deployment-specific gaps.
 - DNS-01 and EAB are deferred until real integrations exist.
 - Deploy adapters and post-deployment synthetic checks wait for selected targets.

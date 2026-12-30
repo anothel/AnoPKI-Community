@@ -8,6 +8,30 @@ in [release evidence](docs/reference/release-evidence.md#publication-history).
 
 ## Unreleased — after alpha.1
 
+- Standard ACME clients such as Certbot and lego can now get certificates in
+  production mode. `ANOPKI_ACME_IDENTITY_ID`, `ANOPKI_ACME_ISSUER_ID` and
+  `ANOPKI_ACME_PROFILE_ID` select the records for ACME orders.
+- Production mode no longer lets an ACME client choose the identity, issuer or
+  profile, and refuses ACME names that the profile does not list.
+- ACME orders now refuse wildcard and malformed DNS names. HTTP-01 proves control
+  of one host, so it cannot authorize a wildcard certificate.
+- Added `ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES`, which lets HTTP-01 reach
+  the listed private networks. Private addresses are still refused by default.
+- The service now refuses a database that a newer version has migrated.
+- Added the [Linux single-server runbook](docs/runbooks/linux-single-server.md) for
+  installation, issuance, renewal, revocation, backup, restore, upgrade and
+  rollback with PostgreSQL 16.
+- Corrected the bootstrap key guide. Removing `ANOPKI_BOOTSTRAP_API_KEY` from the
+  settings does not disable the key; disable it through the API.
+- Corrected `profile_id` in the OpenAPI spec. The spec said
+  `certificate_profile_id`, which the API rejects.
+- Added `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION`, an explicit opt-in that lets
+  issuers and OCSP responders use key files when `ANOPKI_ENV=production`. File
+  keys are still refused by default. See
+  [file keys in production](docs/runbooks/production-deployment.md#file-keys-in-production).
+- Production mode now also refuses a file key when an OCSP responder is rotated.
+- Fixed `POST /ocsp` returning `invalid request` for certificates issued by an
+  intermediate CA. The issuer name hash used the parent CA's name.
 - Verified 2026-12-30 at code revision
   `57dd1443777a92aa8042d25564d7a6a65f4a34b7` (main at verification): includes
   merged #72–#81, including PKI-29 #75–#79 (SBOM version, build-number

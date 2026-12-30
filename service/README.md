@@ -67,7 +67,13 @@ ACME protocol account, order, challenge, and finalize POST paths use fixed-windo
 
 Live client status is tracked in [ACME client compatibility](../docs/acme-client-compatibility.md). RFC 8555 coverage is tracked in [ACME RFC 8555 conformance](../docs/acme-rfc8555-conformance.md).
 
-For local ACME smoke tests, `ANOPKI_ACME_HTTP01_BASE_URL` can override the HTTP-01 fetch base URL. It is empty by default. When set, the verifier ignores the requested identifier host and fetches `/.well-known/acme-challenge/{token}` from the configured base URL. This override is trusted operator configuration and can target loopback for local smoke runs; keep it disabled around real infrastructure. `ANOPKI_ACME_BOOTSTRAP_DEFAULTS` is also available for the smoke harness; it creates a local machine identity, issuer, certificate profile, and temporary CA key material. Keep it disabled outside local smoke runs. See the root [security policy](../SECURITY.md) before using smoke-only settings around real infrastructure.
+For local ACME smoke tests, `ANOPKI_ACME_HTTP01_BASE_URL` can override the HTTP-01 fetch base URL. It is empty by default. When set, the verifier ignores the requested identifier host and fetches `/.well-known/acme-challenge/{token}` from the configured base URL. This override is trusted operator configuration and can target loopback for local smoke runs; keep it disabled around real infrastructure. `ANOPKI_ACME_BOOTSTRAP_DEFAULTS` is also available for the smoke harness; it creates a local machine identity, issuer, certificate profile, and temporary CA key material. Keep it disabled outside local smoke runs.
+
+Standard ACME clients do not send an identity, issuer or profile. To serve them, create the records through the management API and set `ANOPKI_ACME_IDENTITY_ID`, `ANOPKI_ACME_ISSUER_ID` and `ANOPKI_ACME_PROFILE_ID`. The service then uses only those records for ACME protocol orders and rejects a request that names others. In production it rejects every ACME protocol order until they are set. The profile must belong to the issuer and list the allowed DNS names or IP addresses; an order for any other name is refused. A pattern such as `*.example.internal` covers every level below it, including `a.b.example.internal`. ACME orders for wildcard names are refused, because HTTP-01 proves control of one host only. ACME account registration is open, so any client that can reach `/acme/` and pass HTTP-01 for an allowed name gets a certificate. Keep the profile's name list narrow.
+
+HTTP-01 fetches refuse private addresses by default. `ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES` opens the listed networks, for example `10.20.0.0/16`, on ports 80 and 443 only. Only ranges inside `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or `fc00::/7` are accepted. Loopback, link-local and cloud metadata addresses stay blocked. With this setting, redirects to another host name are refused. List only the networks of the servers that request certificates.
+
+See the root [security policy](../SECURITY.md) before using smoke-only settings around real infrastructure.
 
 Certificate lifecycle operations include revocation, suspension, and resumption:
 
@@ -141,7 +147,7 @@ API authentication defaults to `dev` mode for local compatibility. In `dev` mode
 
 Community authorization remains based on the existing API key `read`, `write`, and `operator` scopes. `httpapi.RequestAuthorizer` is an optional internal extension seam: when injected, it runs only after authentication and legacy scope checks on protected routes, and the default Community HTTP behavior is unchanged when it is absent. Community does not implement RBAC/ABAC, OIDC/SAML, or an approval workflow, and does not include Enterprise commercial policy or role catalogs. Authorization calls receive a two-second deadline by default, may use a shorter positive `AuthConfig.AuthorizationTimeout`, and fail closed on timeout, cancellation, evaluator error, empty outcome, or any non-`allow` result. Implementations must honor the request context and must not retry through another policy engine or bypass the existing scope decision. `GET /debug/vars` requires `operator` scope in API-key mode. When an authorizer is present, lifecycle and failure audit events correlate the normalized outcome, evaluator status, and optional bounded `decision_id`, `reason_code`, and `policy_revision`; raw evaluator errors, credentials, claims, request bodies, query values, and path parameter values are not audit fields. The default Community path emits no authorization-evidence claim when the seam is absent.
 
-Set `ANOPKI_ENV=production` for production startup checks. Production mode rejects `dev` auth mode, requires a strong `ANOPKI_API_KEY_PEPPER`, rejects configured bootstrap API keys shorter than 32 characters or matching common defaults such as `change-me`, and enforces HTTPS plus strong secrets for new webhook notification endpoints.
+Set `ANOPKI_ENV=production` for production startup checks. Production mode rejects `dev` auth mode, requires a strong `ANOPKI_API_KEY_PEPPER`, rejects configured bootstrap API keys shorter than 32 characters or matching common defaults such as `change-me`, and enforces HTTPS plus strong secrets for new webhook notification endpoints. It also refuses file signing keys unless `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true` is set; read [file keys in production](../docs/runbooks/production-deployment.md#file-keys-in-production) first.
 
 Operational probes are public:
 
@@ -196,6 +202,7 @@ Environment variables:
 | `ANOPKI_DB_DSN` | `anopki.db` | Database DSN passed to `database/sql`. |
 | `ANOPKI_CORE_BIN` | `anopki-core` | Path or command name for the core CLI. |
 | `ANOPKI_ENV` | empty | Set to `production` to enable production startup checks. |
+| `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION` | `false` | Set to `true` to let issuers and OCSP responders use exportable key files when `ANOPKI_ENV=production`. Key files must be regular files that only their owner can access. Any value other than `true` or `false` stops startup, and `true` is not supported on Windows in production. |
 | `ANOPKI_AUTH_MODE` | `dev` | Auth mode. Use `dev` for local `X-Actor`; use `api_key` for Bearer token auth. |
 | `ANOPKI_TRUSTED_PROXIES` | empty | Comma-separated proxy IPs or CIDR ranges allowed to supply `X-Forwarded-For` for audit client IP metadata. Leave empty unless the service is behind a trusted reverse proxy. |
 | `ANOPKI_BOOTSTRAP_API_KEY` | empty | Optional initial API key token. Stored with `ANOPKI_API_KEY_PEPPER` when configured. In production, configured bootstrap tokens must be at least 32 characters and not common defaults. |
@@ -219,10 +226,14 @@ Environment variables:
 | `ANOPKI_ACME_HTTP01_BASE_URL` | empty | Optional local smoke override for HTTP-01 challenge fetches. Nonempty values are rejected in production. |
 | `ANOPKI_ACME_NONCE_STORE` | `memory` | `memory` for local/single-node use, `sql` for shared multi-node nonce replay protection. Required as `sql` when `ANOPKI_ENV=production`. |
 | `ANOPKI_ACME_BOOTSTRAP_DEFAULTS` | `false` | Local smoke-only bootstrap for default ACME identity, issuer, and profile. Enabled values are rejected in production. |
-| `ANOPKI_ACME_DEFAULT_VALIDITY` | `24h` | Validity used by ACME smoke defaults. |
+| `ANOPKI_ACME_DEFAULT_VALIDITY` | `24h` | Validity of an ACME order when the client does not request one. Startup fails if it exceeds the profile in `ANOPKI_ACME_PROFILE_ID`. |
+| `ANOPKI_ACME_IDENTITY_ID` | empty | Identity for ACME protocol orders. Set it together with the issuer and profile IDs. |
+| `ANOPKI_ACME_ISSUER_ID` | empty | Issuer for ACME protocol orders. |
+| `ANOPKI_ACME_PROFILE_ID` | empty | Certificate profile for ACME protocol orders. It must belong to the issuer and limit DNS names or IP addresses. |
+| `ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES` | empty | Comma-separated private networks that HTTP-01 may reach on ports 80 and 443. Empty refuses every private address. |
 | `ANOPKI_ACME_BOOTSTRAP_ISSUER_KEY_REF` | `.tmp/acme-smoke/acme-smoke-issuer.key` | Local smoke CA private key path used only when ACME defaults bootstrap is enabled. |
 
-Initial schema migration runs on startup before the HTTP server starts. SQLite uses `internal/store/migrations/0001_init_sqlite.sql`; `pgx` uses `internal/store/migrations/0001_init.sql`.
+Initial schema migration runs on startup before the HTTP server starts. SQLite uses `internal/store/migrations/0001_init_sqlite.sql`; `pgx` uses `internal/store/migrations/0001_init.sql`. Version 2 adds the audit hash chain from `0002_audit_hash_chain_sqlite.sql` or `0002_audit_hash_chain.sql`. Every start also adds columns and tables that older databases lack. The service refuses to start, and `/readyz` fails, when the database has a newer schema version than the build supports.
 
 ## Manual Verification
 

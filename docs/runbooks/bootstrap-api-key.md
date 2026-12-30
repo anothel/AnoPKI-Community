@@ -1,7 +1,8 @@
 # Bootstrap API Key Runbook
 
-Bootstrap keys exist only to create durable operator-scoped API keys. Remove
-the bootstrap key from runtime config after operator keys are created.
+Bootstrap keys exist only to create durable operator-scoped API keys. Disable
+the bootstrap key, then remove it from runtime config, after operator keys are
+created.
 
 ## Provision First Operator
 
@@ -39,14 +40,17 @@ curl.exe -X POST http://localhost:8080/api-keys `
 
 ## Remove Bootstrap Access
 
-1. Remove `ANOPKI_BOOTSTRAP_API_KEY` from runtime config.
-2. Restart every service node.
-3. Verify the bootstrap token no longer authenticates.
-4. Keep `ANOPKI_API_KEY_PEPPER` unchanged. Changing it before rotating
+1. With the new operator key, find the bootstrap key in `GET /api-keys` and call
+   `POST /api-keys/{id}/disable`.
+2. Remove `ANOPKI_BOOTSTRAP_API_KEY` from runtime config. If it stays, the next
+   start can fail or create the key again.
+3. Restart every service node.
+4. Verify that the bootstrap token gets HTTP 401.
+5. Keep `ANOPKI_API_KEY_PEPPER` unchanged. Changing it before rotating
    existing keys can break HMAC-hashed key lookup.
 
-The bootstrap row can remain disabled or unused in the database. Runtime
-removal is the important access-control step.
+Removing the setting alone does not revoke access. The database keeps the key, and
+its token keeps full operator access until you disable it.
 
 ## Rotate Operator Key
 

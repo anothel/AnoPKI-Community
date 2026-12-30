@@ -312,3 +312,27 @@ teardown. ARI, aged dynamic renewal, restart recovery, multi-name renewal,
 revocation, public DNS/port-80 operation, DNS-01 and EAB are not established.
 This remains evaluation-only evidence, not production readiness or general
 RFC 8555 conformance. Issue #5 and signed alpha.1 assets are unaffected.
+
+## Production mode, PostgreSQL and a private address
+
+`run-production-renewal.sh` checks the operator configuration instead of the
+smoke overrides: `ANOPKI_ENV=production`, API-key authentication, PostgreSQL,
+the `ANOPKI_ACME_*_ID` settings, and real HTTP-01 fetches on port 80 of a private
+address allowed by `ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES`. It uses a locally
+generated CA with a file key.
+
+Run it as root on a throwaway Linux host with a local PostgreSQL server. It adds
+one loopback address, one `/etc/hosts` line, one database and one role, and
+removes them on exit. If the host stops abruptly, remove them by hand.
+
+```bash
+sudo env "PATH=$PATH" scripts/acme-smoke/run-production-renewal.sh \
+  .tmp/certbot/bin/certbot build/anopki-core
+```
+
+It issues with Certbot 5.6.0, checks that an ordinary `renew` does nothing yet,
+waits 13 hours, then checks that the same ordinary `renew` replaces the 24-hour
+certificate. A third argument sets a shorter validity in seconds: `240` runs the
+same path in about two minutes, but is not elapsed 13-hour evidence. The host
+must not sleep during the wait; a clock difference fails the run. This lane does
+not run in CI, and does not cover TLS in front of the service.

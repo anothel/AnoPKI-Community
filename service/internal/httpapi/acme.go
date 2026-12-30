@@ -283,6 +283,12 @@ func (s *Server) acmeNewOrder(w http.ResponseWriter, r *http.Request) {
 	if req.AccountID == "" {
 		req.AccountID = jws.AccountID
 	}
+	if s.acme.FixedDefaults && (acmeOverridesDefault(req.IdentityID, s.acme.DefaultIdentityID) ||
+		acmeOverridesDefault(req.IssuerID, s.acme.DefaultIssuerID) ||
+		acmeOverridesDefault(req.CertificateProfileID, s.acme.DefaultCertificateProfileID)) {
+		s.writeError(w, r, domain.ErrInvalidRequest)
+		return
+	}
 	if req.IdentityID == "" {
 		req.IdentityID = s.acme.DefaultIdentityID
 	}
@@ -312,6 +318,7 @@ func (s *Server) acmeNewOrder(w http.ResponseWriter, r *http.Request) {
 		RequestedDNSNames:    dnsNames,
 		RequestedIPAddresses: ipAddresses,
 		RequestedNotAfter:    req.NotAfter,
+		RequireProfileLimits: s.acme.FixedDefaults,
 	})
 	if err != nil {
 		s.writeError(w, r, err)
@@ -324,6 +331,10 @@ func (s *Server) acmeNewOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", response.URL)
 	s.writeACMEJSON(w, r, http.StatusCreated, response)
+}
+
+func acmeOverridesDefault(requested string, configured string) bool {
+	return requested != "" && requested != configured
 }
 
 func (s *Server) acmeGetOrder(w http.ResponseWriter, r *http.Request) {
