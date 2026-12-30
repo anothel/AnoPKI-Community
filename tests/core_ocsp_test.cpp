@@ -19,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -374,6 +375,21 @@ int main(int argc, char *argv[])
 	require(sha256_issuer_info.hash_algorithm == "sha256");
 	require(sha256_issuer_info.issuer_name_hash == sha256_info.certificates[0].issuer_name_hash);
 	require(sha256_issuer_info.issuer_key_hash == sha256_info.certificates[0].issuer_key_hash);
+
+	// An intermediate's issuer name differs from its subject; the CertID must use the subject.
+	const EvpPkeyPtr intermediate_key = make_rsa_key();
+	const X509Ptr intermediate = make_certificate(intermediate_key.get(), issuer.get(), issuer_key.get(), "Test Intermediate CA", 2, true);
+	const X509Ptr intermediate_leaf = make_certificate(leaf_key.get(), intermediate.get(), intermediate_key.get(), "Intermediate Leaf", 2001, false);
+	for (const auto &[digest, name] : {std::pair{EVP_sha1(), "sha1"}, std::pair{EVP_sha256(), "sha256"}})
+	{
+		OCSP_CERTID *intermediate_raw_id = nullptr;
+		const std::string intermediate_request = ocsp_request_der(intermediate_leaf.get(), intermediate.get(), digest, &intermediate_raw_id);
+		const OCSPCertIDPtr intermediate_id{intermediate_raw_id};
+		const anopki::core::OCSPRequestInfo expected = anopki::core::inspect_ocsp_request_der(intermediate_request);
+		const anopki::core::OCSPIssuerInfo actual = anopki::core::inspect_ocsp_issuer_pem(certificate_to_pem(intermediate.get()), name);
+		require(actual.issuer_name_hash == expected.certificates.at(0).issuer_name_hash);
+		require(actual.issuer_key_hash == expected.certificates.at(0).issuer_key_hash);
+	}
 
 	anopki::core::GenerateOCSPResponseRequest response_request;
 	response_request.request_der = request_der;
