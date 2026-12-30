@@ -35,6 +35,51 @@ var acmeHTTP01BlockedSpecialPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2001:db8::/32"),
 }
 
+// Private ranges an operator may open. Loopback, link-local and metadata
+// addresses are outside them or listed in acmeHTTP01MetadataIPs.
+var acmeHTTP01PrivatePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("fc00::/7"),
+}
+
+var acmeHTTP01MetadataIPs = []netip.Addr{
+	netip.MustParseAddr("169.254.169.254"),
+	netip.MustParseAddr("100.100.100.200"),
+	netip.MustParseAddr("fd00:ec2::254"),
+}
+
+// ParseACMEHTTP01PrivateRanges parses a comma-separated list of CIDR ranges.
+// Each range must lie inside a private address block.
+func ParseACMEHTTP01PrivateRanges(value string) ([]netip.Prefix, error) {
+	var ranges []netip.Prefix
+	for _, item := range strings.Split(value, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(item)
+		if err != nil {
+			return nil, fmt.Errorf("invalid CIDR range %q", item)
+		}
+		if prefix != prefix.Masked() || !acmeHTTP01PrivateRange(prefix) {
+			return nil, fmt.Errorf("%q must be a network inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7", item)
+		}
+		ranges = append(ranges, prefix)
+	}
+	return ranges, nil
+}
+
+func acmeHTTP01PrivateRange(prefix netip.Prefix) bool {
+	for _, private := range acmeHTTP01PrivatePrefixes {
+		if prefix.Bits() >= private.Bits() && private.Contains(prefix.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
 func defaultACMEHTTP01Verifier() ACMEHTTP01Verifier {
 	verifier, err := NewACMEHTTP01Verifier("")
 	if err != nil {
@@ -43,7 +88,9 @@ func defaultACMEHTTP01Verifier() ACMEHTTP01Verifier {
 	return verifier
 }
 
-func NewACMEHTTP01Verifier(overrideBaseURL string) (ACMEHTTP01Verifier, error) {
+// NewACMEHTTP01Verifier refuses private addresses unless allowedPrivate, from
+// ParseACMEHTTP01PrivateRanges, contains them.
+func NewACMEHTTP01Verifier(overrideBaseURL string, allowedPrivate ...netip.Prefix) (ACMEHTTP01Verifier, error) {
 	var baseURL *url.URL
 	overrideBaseURL = strings.TrimSpace(overrideBaseURL)
 	if overrideBaseURL != "" {
@@ -59,11 +106,11 @@ func NewACMEHTTP01Verifier(overrideBaseURL string) (ACMEHTTP01Verifier, error) {
 		}
 		baseURL = parsed
 	}
-	client := newACMEHTTP01Client(baseURL == nil)
+	client := newACMEHTTP01Client(baseURL == nil, allowedPrivate...)
 	return ACMEHTTP01VerifierFunc(func(ctx context.Context, identifier string, token string, keyAuthorization string) error {
 		challengeURL := acmeHTTP01ChallengeURL(baseURL, identifier, token)
 		if baseURL == nil {
-			if err := validateACMEHTTP01FetchURL(&challengeURL); err != nil {
+			if err := validateACMEHTTP01FetchURL(&challengeURL, allowedPrivate...); err != nil {
 				return err
 			}
 		}
@@ -97,7 +144,7 @@ const (
 	acmeHTTP01RedirectLimit         = 10
 )
 
-func newACMEHTTP01Client(guardTargets bool) *http.Client {
+func newACMEHTTP01Client(guardTargets bool, allowedPrivate ...netip.Prefix) *http.Client {
 	client := &http.Client{Timeout: acmeHTTP01ClientTimeout}
 	if !guardTargets {
 		return client
@@ -106,7 +153,12 @@ func newACMEHTTP01Client(guardTargets bool) *http.Client {
 		if len(via) >= acmeHTTP01RedirectLimit {
 			return domain.ErrInvalidRequest
 		}
-		return validateACMEHTTP01FetchURL(req.URL)
+		// A client controls the redirect. Do not let it steer this server to
+		// other hosts on the private network.
+		if len(allowedPrivate) != 0 && !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+			return domain.ErrInvalidRequest
+		}
+		return validateACMEHTTP01FetchURL(req.URL, allowedPrivate...)
 	}
 	dialer := &net.Dialer{Timeout: acmeHTTP01ConnectTimeout}
 	client.Transport = &http.Transport{
@@ -116,7 +168,7 @@ func newACMEHTTP01Client(guardTargets bool) *http.Client {
 			if err != nil {
 				return nil, domain.ErrInvalidRequest
 			}
-			targets, err := acmeHTTP01DialTargets(ctx, host, port, net.DefaultResolver.LookupIPAddr)
+			targets, err := acmeHTTP01DialTargets(ctx, host, port, net.DefaultResolver.LookupIPAddr, allowedPrivate...)
 			if err != nil {
 				return nil, err
 			}
@@ -137,35 +189,35 @@ func newACMEHTTP01Client(guardTargets bool) *http.Client {
 	return client
 }
 
-func validateACMEHTTP01FetchURL(fetchURL *url.URL) error {
+func validateACMEHTTP01FetchURL(fetchURL *url.URL, allowedPrivate ...netip.Prefix) error {
 	if fetchURL == nil ||
 		!acmeHTTP01AllowedScheme(fetchURL.Scheme) ||
 		fetchURL.Host == "" ||
 		fetchURL.User != nil {
 		return domain.ErrInvalidRequest
 	}
-	return validateACMEHTTP01Host(fetchURL.Hostname())
+	return validateACMEHTTP01Host(fetchURL.Hostname(), allowedPrivate...)
 }
 
 func acmeHTTP01AllowedScheme(scheme string) bool {
 	return scheme == "http" || scheme == "https"
 }
 
-func validateACMEHTTP01Host(host string) error {
+func validateACMEHTTP01Host(host string, allowedPrivate ...netip.Prefix) error {
 	host = strings.TrimSpace(strings.ToLower(host))
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return domain.ErrInvalidRequest
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if !acmeHTTP01SafeIP(addr.Unmap()) {
+		if !acmeHTTP01SafeIP(addr, allowedPrivate...) {
 			return domain.ErrInvalidRequest
 		}
 	}
 	return nil
 }
 
-func acmeHTTP01DialTargets(ctx context.Context, host string, port string, lookup func(context.Context, string) ([]net.IPAddr, error)) ([]string, error) {
-	if err := validateACMEHTTP01Host(host); err != nil {
+func acmeHTTP01DialTargets(ctx context.Context, host string, port string, lookup func(context.Context, string) ([]net.IPAddr, error), allowedPrivate ...netip.Prefix) ([]string, error) {
+	if err := validateACMEHTTP01Host(host, allowedPrivate...); err != nil {
 		return nil, err
 	}
 	ips, err := lookup(ctx, host)
@@ -179,7 +231,10 @@ func acmeHTTP01DialTargets(ctx context.Context, host string, port string, lookup
 			continue
 		}
 		addr = addr.Unmap()
-		if !acmeHTTP01SafeIP(addr) {
+		if !acmeHTTP01SafeIP(addr, allowedPrivate...) {
+			continue
+		}
+		if addr.IsPrivate() && port != "80" && port != "443" {
 			continue
 		}
 		targets = append(targets, net.JoinHostPort(addr.String(), port))
@@ -190,7 +245,7 @@ func acmeHTTP01DialTargets(ctx context.Context, host string, port string, lookup
 	return targets, nil
 }
 
-func acmeHTTP01SafeIP(addr netip.Addr) bool {
+func acmeHTTP01SafeIP(addr netip.Addr, allowedPrivate ...netip.Prefix) bool {
 	if !addr.IsValid() {
 		return false
 	}
@@ -199,11 +254,20 @@ func acmeHTTP01SafeIP(addr netip.Addr) bool {
 		return false
 	}
 	return !addr.IsLoopback() &&
-		!addr.IsPrivate() &&
+		(!addr.IsPrivate() || acmeHTTP01AllowedPrivate(addr, allowedPrivate)) &&
 		!addr.IsLinkLocalUnicast() &&
 		!addr.IsLinkLocalMulticast() &&
 		!addr.IsMulticast() &&
 		!addr.IsUnspecified()
+}
+
+func acmeHTTP01AllowedPrivate(addr netip.Addr, allowed []netip.Prefix) bool {
+	for _, prefix := range allowed {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func acmeHTTP01BlockedSpecialIP(addr netip.Addr) bool {
@@ -212,8 +276,12 @@ func acmeHTTP01BlockedSpecialIP(addr netip.Addr) bool {
 			return true
 		}
 	}
-	return addr == netip.MustParseAddr("169.254.169.254") ||
-		addr == netip.MustParseAddr("100.100.100.200")
+	for _, metadata := range acmeHTTP01MetadataIPs {
+		if addr.WithZone("") == metadata {
+			return true
+		}
+	}
+	return false
 }
 
 func acmeHTTP01ChallengeURL(baseURL *url.URL, identifier string, token string) url.URL {
@@ -231,4 +299,3 @@ func acmeHTTP01ChallengeURL(baseURL *url.URL, identifier string, token string) u
 	challengeURL.Fragment = ""
 	return challengeURL
 }
-

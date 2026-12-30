@@ -195,6 +195,19 @@ WHERE version = 1`).Scan(&checksum, &dirty)
 	if err := ApplyInitialMigration(ctx, db, "pgx"); err != nil {
 		t.Fatalf("ApplyInitialMigration rerun returned error: %v", err)
 	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations (version, checksum, applied_at, dirty) VALUES (3, 'newer', now(), false)`); err != nil {
+		t.Fatalf("insert newer version: %v", err)
+	}
+	applyErr, checkErr := ApplyInitialMigration(ctx, db, "pgx"), CheckInitialMigration(ctx, db, "pgx")
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 3`); err != nil {
+		t.Fatalf("delete newer version: %v", err)
+	}
+	for _, err := range []error{applyErr, checkErr} {
+		if err == nil || !strings.Contains(err.Error(), "newer than this build supports") {
+			t.Fatalf("newer schema error = %v", err)
+		}
+	}
 }
 
 func TestApplyInitialMigrationSerializesConcurrentSQLiteStartup(t *testing.T) {
@@ -513,4 +526,27 @@ func testSQLiteIndexExists(t *testing.T, db *sql.DB, index string) bool {
 		t.Fatalf("query sqlite_master for %s: %v", index, err)
 	}
 	return name == index
+}
+
+func TestMigrationRejectsDatabaseFromNewerVersion(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("sql.Open returned error: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if err := ApplyInitialMigration(ctx, db, "sqlite"); err != nil {
+		t.Fatalf("ApplyInitialMigration returned error: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE schema_migrations SET version = 3 WHERE version = 2`); err != nil {
+		t.Fatalf("set newer version: %v", err)
+	}
+	for name, check := range map[string]func(context.Context, *sql.DB, string) error{
+		"apply": ApplyInitialMigration, "check": CheckInitialMigration,
+	} {
+		if err := check(ctx, db, "sqlite"); err == nil || !strings.Contains(err.Error(), "newer than this build supports") {
+			t.Errorf("%s error = %v, want newer schema error", name, err)
+		}
+	}
 }

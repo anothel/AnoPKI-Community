@@ -291,6 +291,9 @@ type CreateACMEOrderRequest struct {
 	RequestedDNSNames    []string
 	RequestedIPAddresses []string
 	RequestedNotAfter    time.Time
+	// RequireProfileLimits refuses names or addresses the profile does not
+	// explicitly allow. Set it for orders from the public ACME endpoint.
+	RequireProfileLimits bool
 }
 
 type FinalizeACMEOrderRequest struct {
@@ -1303,6 +1306,32 @@ func (s *Service) UpdateACMEAccountKey(ctx context.Context, actor string, accoun
 	return updated, nil
 }
 
+// ValidateACMEOrderDefaults checks the records an operator selected for ACME
+// orders. It does not check status, so a disabled issuer stops new orders but
+// not the whole service.
+func (s *Service) ValidateACMEOrderDefaults(ctx context.Context, identityID string, issuerID string, profileID string, validity time.Duration) error {
+	if _, err := s.repo.GetIdentity(ctx, identityID); err != nil {
+		return fmt.Errorf("ACME identity: %w", err)
+	}
+	if _, err := s.repo.GetIssuer(ctx, issuerID); err != nil {
+		return fmt.Errorf("ACME issuer: %w", err)
+	}
+	profile, err := s.repo.GetCertificateProfile(ctx, profileID)
+	if err != nil {
+		return fmt.Errorf("ACME certificate profile: %w", err)
+	}
+	if profile.IssuerID != issuerID {
+		return fmt.Errorf("ACME certificate profile belongs to another issuer")
+	}
+	if len(profile.AllowedDNSPatterns) == 0 && len(profile.AllowedIPRanges) == 0 {
+		return fmt.Errorf("ACME certificate profile must limit DNS names or IP addresses")
+	}
+	if validity <= 0 || validity > time.Duration(profile.ValidityPeriodSeconds)*time.Second {
+		return fmt.Errorf("ACME validity must be positive and not exceed the certificate profile")
+	}
+	return nil
+}
+
 func (s *Service) CreateACMEOrder(ctx context.Context, actor string, req CreateACMEOrderRequest) (domain.ACMEOrder, error) {
 	now := s.clock.Now()
 	if err := validateCreateACMEOrderRequest(req, now); err != nil {
@@ -1313,11 +1342,16 @@ func (s *Service) CreateACMEOrder(ctx context.Context, actor string, req CreateA
 		if err != nil {
 			return domain.ACMEOrder{}, err
 		}
+		if err := validateACMEProfileLimits(req, profile); err != nil {
+			return domain.ACMEOrder{}, err
+		}
 		if profile.PublicTLS {
 			if err := s.validatePublicTLSCAA(ctx, req.RequestedDNSNames); err != nil {
 				return domain.ACMEOrder{}, err
 			}
 		}
+	} else if req.RequireProfileLimits {
+		return domain.ACMEOrder{}, domain.ErrInvalidRequest
 	}
 	order := domain.ACMEOrder{
 		ID:                   s.idgen.NewID(),
@@ -4689,6 +4723,47 @@ func validateCreateACMEAccountRequest(req CreateACMEAccountRequest) error {
 	return nil
 }
 
+func validateACMEProfileLimits(req CreateACMEOrderRequest, profile domain.CertificateProfile) error {
+	if !req.RequireProfileLimits {
+		return nil
+	}
+	if profile.IssuerID != req.IssuerID ||
+		(len(req.RequestedDNSNames) != 0 && len(profile.AllowedDNSPatterns) == 0) ||
+		(len(req.RequestedIPAddresses) != 0 && len(profile.AllowedIPRanges) == 0) {
+		return domain.ErrInvalidRequest
+	}
+	for _, dnsName := range req.RequestedDNSNames {
+		if !dnsAllowedByProfile(dnsName, profile.AllowedDNSPatterns) {
+			return policyDecision("profile_dns_not_allowed")
+		}
+	}
+	for _, ipAddress := range req.RequestedIPAddresses {
+		if !ipAllowedByProfile(ipAddress, profile.AllowedIPRanges) {
+			return policyDecision("profile_ip_not_allowed")
+		}
+	}
+	return nil
+}
+
+// validACMEDNSName accepts plain host names only. Every ACME order is validated
+// with HTTP-01, which proves control of one host. A wildcard would need DNS-01.
+func validACMEDNSName(name string) bool {
+	if len(name) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		for _, c := range label {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func validateCreateACMEOrderRequest(req CreateACMEOrderRequest, now time.Time) error {
 	if isBlank(req.AccountID) || isBlank(req.IdentityID) || isBlank(req.IssuerID) {
 		return domain.ErrInvalidRequest
@@ -4700,7 +4775,7 @@ func validateCreateACMEOrderRequest(req CreateACMEOrderRequest, now time.Time) e
 		return domain.ErrInvalidRequest
 	}
 	for _, dnsName := range req.RequestedDNSNames {
-		if isBlank(dnsName) {
+		if !validACMEDNSName(dnsName) {
 			return domain.ErrInvalidRequest
 		}
 	}

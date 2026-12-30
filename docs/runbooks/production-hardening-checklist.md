@@ -13,6 +13,11 @@ this checklist does not make a deployment production-stable by itself.
 - `ANOPKI_ACME_BOOTSTRAP_DEFAULTS` empty or `false`; enabled values fail startup.
 - `ANOPKI_ACME_HTTP01_BASE_URL` empty; overrides fail production startup.
 - `ANOPKI_ACME_NONCE_STORE=sql` for multi-node ACME.
+- With ACME: `ANOPKI_ACME_IDENTITY_ID`, `ANOPKI_ACME_ISSUER_ID` and
+  `ANOPKI_ACME_PROFILE_ID` set, and the profile lists only names that ACME
+  clients may have.
+- `ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES` empty, or only the networks of the
+  servers that request certificates.
 
 ## Access And Secrets
 
