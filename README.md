@@ -36,7 +36,9 @@ See the [backend strategy](docs/reference/crypto-backend-strategy.md).
 ## Quick start
 
 Use a clean development shell at the repository root with Go 1.25.11+,
-CMake 3.20+, Python 3 on PATH, a C++20 compiler and OpenSSL development libraries.
+CMake 3.20+, Python 3 on PATH, a C++20 compiler, OpenSSL development libraries,
+and the `openssl` CLI on PATH (needed for the manual demo; on Windows, Git for
+Windows ships `C:\Program Files\Git\usr\bin\openssl.exe`).
 Choose one platform. The examples use a local SQLite file in `service`.
 
 > Development mode accepts `X-Actor` without credentials. Keep this example on

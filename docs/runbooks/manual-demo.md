@@ -16,8 +16,9 @@ The repository owner runs all commands.
 ## Build Core CLI
 
 ```powershell
-cmake -S . -B build
-cmake --build build
+$env:OPENSSL_ROOT_DIR = "C:\vcpkg\installed\x64-windows"
+cmake -S . -B build -DANOPKI_PRODUCT_PROFILE=community-openssl -DOPENSSL_ROOT_DIR="$env:OPENSSL_ROOT_DIR"
+cmake --build build --config Debug
 ```
 
 Use the produced executable path for `ANOPKI_CORE_BIN`. On the default Windows multi-config generator this is usually:
@@ -65,12 +66,14 @@ $env:ANOPKI_CORE_BIN = "..\build\Debug\anopki-core.exe"
 go run .\cmd\anopki-service
 ```
 
+On first run, `go run .\cmd\anopki-service` downloads Go modules and compiles the binary, which can take several minutes before port `8080` starts listening. Wait until `http://127.0.0.1:8080/identities` responds with HTTP 200 (or run `go build` once first). To keep the repository clean, point `ANOPKI_DB_DSN` and `.tmp-demo` outside the checkout.
+
 ## Run Lifecycle Flow
 
 Run from the repository root:
 
 ```powershell
-$base = "http://localhost:8080"
+$base = "http://127.0.0.1:8080"
 $headers = @{ "X-Actor" = "demo-admin" }
 $dnsName = "edge-01.example.test"
 $ipAddress = "127.0.0.1"
@@ -88,7 +91,8 @@ if (Compare-Object $expectedSans ($sanLine -split '\s*,\s*') -CaseSensitive) {
 $issuer = Invoke-RestMethod -Method Post -Uri "$base/issuers" -Headers $headers -ContentType "application/json" -Body (@{
     name = "demo-intermediate"
     kind = "intermediate_ca"
-    certificate_pem = Get-Content -Raw .tmp-demo\issuer.crt
+    # Cast to [string] for Windows PowerShell 5.1 so ConvertTo-Json emits a plain JSON string.
+    certificate_pem = [string](Get-Content -Raw .tmp-demo\issuer.crt)
     key_ref = (Resolve-Path .tmp-demo\issuer.key).Path
 } | ConvertTo-Json)
 
@@ -101,7 +105,7 @@ $identity = Invoke-RestMethod -Method Post -Uri "$base/identities" -Headers $hea
 $enrollment = Invoke-RestMethod -Method Post -Uri "$base/enrollments" -Headers $headers -ContentType "application/json" -Body (@{
     identity_id = $identity.id
     issuer_id = $issuer.id
-    csr_pem = Get-Content -Raw .tmp-demo\leaf.csr
+    csr_pem = [string](Get-Content -Raw .tmp-demo\leaf.csr)
     requested_subject = "CN=edge-01"
     requested_dns_names = @($dnsName)
     requested_ip_addresses = @($ipAddress)
@@ -114,13 +118,13 @@ $certificate = Invoke-RestMethod -Method Post -Uri "$base/certificates" -Headers
     enrollment_id = $approved.id
 } | ConvertTo-Json)
 
-Invoke-RestMethod -Method Get -Uri "$base/certificates"
+Invoke-RestMethod -Method Get -Uri "$base/certificates" -Headers $headers
 
 $revoked = Invoke-RestMethod -Method Post -Uri "$base/certificates/$($certificate.id)/revoke" -Headers $headers -ContentType "application/json" -Body (@{
     reason = "key_compromise"
 } | ConvertTo-Json)
 
-Invoke-RestMethod -Method Get -Uri "$base/audit-events"
+Invoke-RestMethod -Method Get -Uri "$base/audit-events" -Headers $headers
 ```
 
 Expected result: the certificate status starts as `valid`, revocation changes it to `revoked`, and audit events include issuer, identity, enrollment, approval, issuance, and revocation actions.
