@@ -1,22 +1,16 @@
 # AnoPKI Community Roadmap
 
-Updated: 2026-11-18
+Updated: 2026-12-30
 
 Future work only. Delivered changes and release history belong in the
 [changelog](../CHANGELOG.md) and [release evidence](reference/release-evidence.md).
 
 ## Remaining evaluation work
 
-- [Issue #21](https://github.com/anothel/AnoPKI-Community/issues/21): remaining
-  real-client interoperability scope beyond the
-  [verified scenarios](acme-client-compatibility.md); keep open.
-- [Issue #29](https://github.com/anothel/AnoPKI-Community/issues/29): reproduce
-  and classify audit hash-chain intermittency. Diagnostics do not establish a fix.
-- [Issue #5](https://github.com/anothel/AnoPKI-Community/issues/5): classify
-  PostgreSQL intermittency; later passing runs do not establish remediation.
-- [Issue #31](https://github.com/anothel/AnoPKI-Community/issues/31): separately
-  design cross-account ACME revocation authority for all certificate identifiers.
-  This authority remains deferred and denied.
+- Verify elapsed-time Certbot renewal and rejection of premature finalization
+  for a fresh order under [PKI-27](https://anothel.atlassian.net/browse/PKI-27).
+  [Issue #21](https://github.com/anothel/AnoPKI-Community/issues/21) closed for
+  the [documented HTTP-01 scenarios](acme-client-compatibility.md).
 
 ## Community boundary
 
@@ -37,6 +31,9 @@ These areas remain outside the selected stabilization and alpha scope:
 - DNS-01 and External Account Binding.
 - Independent Audit-chain anchoring and SIEM integration.
 - PQC or hybrid production certificates.
+- Cross-account ACME revocation authority for all certificate identifiers:
+  [Issue #31](https://github.com/anothel/AnoPKI-Community/issues/31) is closed
+  as not planned; this remains deferred policy, not active work.
 - Infrastructure-level PostgreSQL primary failover, network partition, and
   load-balancer traffic-shift evidence.
 - OIDC/SAML, enterprise RBAC, UI, deployment adapters, and public CA/root-store

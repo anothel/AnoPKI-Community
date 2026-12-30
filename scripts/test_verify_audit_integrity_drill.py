@@ -333,13 +333,21 @@ def main() -> None:
             else:
                 MODULE.os.environ[MODULE.POSTGRES_DSN_ENV] = old
         assert evidence["result"] == "passed"
+        assert b"\r" not in (root / "out" / "audit-integrity-verification.md").read_bytes()
         with tarfile.open(root / release.AUDIT_INTEGRITY_EVIDENCE_NAME, "w:gz") as archive:
             for report in (root / "out").iterdir():
                 archive.add(report, arcname=report.name)
         import shlex
         release_workflow = (ROOT / ".github/workflows/release.yml").read_text()
         tar_line = next(line.strip() for line in release_workflow.splitlines() if "tar -czf dist/anopki-audit-integrity-verification.tar.gz" in line)
-        command = shlex.split(tar_line.replace("dist/anopki-audit-integrity-verification.tar.gz", str(root / release.AUDIT_INTEGRITY_EVIDENCE_NAME)).replace(".tmp/release-audit-integrity-evidence", str(root / "out")))
+        # Tokenize the POSIX workflow before inserting native paths with spaces or backslashes.
+        paths = {
+            "dist/anopki-audit-integrity-verification.tar.gz": str(root / release.AUDIT_INTEGRITY_EVIDENCE_NAME),
+            ".tmp/release-audit-integrity-evidence": str(root / "out"),
+        }
+        args = shlex.split(tar_line)
+        assert paths.keys() <= set(args)
+        command = [paths.get(arg, arg) for arg in args]
         assert subprocess.run(command, capture_output=True).returncode == 0
         _, accepted = release.require_audit_integrity_evidence_archive(root)
         assert accepted["commit"] == "a" * 40
@@ -355,7 +363,7 @@ def main() -> None:
             else:
                 markdown += "token=private-value"
             (root / "out" / "audit-integrity-verification.json").write_text(json.dumps(altered))
-            (root / "out" / "audit-integrity-verification.md").write_text(markdown)
+            (root / "out" / "audit-integrity-verification.md").write_bytes(markdown.encode("utf-8"))
             with tarfile.open(root / release.AUDIT_INTEGRITY_EVIDENCE_NAME, "w:gz") as archive:
                 for report in (root / "out").iterdir():
                     archive.add(report, arcname=report.name)

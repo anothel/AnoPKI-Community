@@ -47,6 +47,8 @@ jobs:
           python-version: "3.x"
       - run: sudo apt-get update && sudo apt-get install -y cmake g++ libssl-dev pkg-config postgresql-client-16
       - uses: anchore/sbom-action/download-syft@v0.17.9
+        with:
+          syft-version: v1.58.0
       - name: Record stable toolchain
         run: |
           go version
@@ -59,7 +61,7 @@ jobs:
           for client in psql pg_dump pg_restore; do
             "$client" --version | grep -Eq '\(PostgreSQL\) 16\.'
           done
-      - run: mkdir -p dist
+      - run: mkdir -p dist .tmp/release-packages
       - name: Test release artifact validation rules
         run: python scripts/test_validate_release_artifacts.py
       - name: Test release SBOM validation rules
@@ -154,8 +156,20 @@ jobs:
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
-      - run: go build -ldflags "-X main.serviceVersion=${VERSION} -X main.serviceCommit=${GITHUB_SHA} -X main.serviceBuildTime=${BUILD_TIME}" -o ../dist/anopki-service ./cmd/anopki-service
+      # Verification archives are untracked files. Keep them outside the VCS
+      # status observed by Go, then restore them for the SBOM and packaging.
+      - run: mv dist/*.tar.gz .tmp/release-packages/
+      - run: go build -ldflags "-X main.serviceVersion=${VERSION} -X main.serviceBuildNumber=${GITHUB_RUN_NUMBER} -X main.serviceCommit=${GITHUB_SHA} -X main.serviceBuildTime=${BUILD_TIME}" -o ../dist/anopki-service ./cmd/anopki-service
         working-directory: service
+      - name: Verify the packaged service build number and source revision
+        run: |
+          [[ "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          go version -m dist/anopki-service > .tmp/service-build.txt
+          grep -Fx $'\tbuild\tvcs.modified=false' .tmp/service-build.txt
+          grep -Fx $'\tbuild\tvcs.revision='"$GITHUB_SHA" .tmp/service-build.txt
+          grep -F -- "-X main.serviceVersion=$VERSION -X main.serviceBuildNumber=$GITHUB_RUN_NUMBER -X main.serviceCommit=$GITHUB_SHA " .tmp/service-build.txt
+          echo "Community $VERSION · build ${VERSION%%-*}.$GITHUB_RUN_NUMBER · run $GITHUB_RUN_ID · attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          mv .tmp/release-packages/*.tar.gz dist/
       - run: cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-release --config Release
       - run: cp build-release/anopki-core dist/anopki-core
@@ -171,7 +185,7 @@ jobs:
       - run: tar -czf "dist/anopki-service-v${VERSION}-linux-amd64.tar.gz" -C dist anopki-service
       - run: tar -czf "dist/anopki-core-v${VERSION}-linux-amd64.tar.gz" -C dist anopki-core
       - name: Generate SBOM while release binaries are available
-        run: syft scan dir:dist -o cyclonedx-json=dist/anopki.sbom.cdx.json
+        run: syft scan dir:dist -o cyclonedx-json@1.6=dist/anopki.sbom.cdx.json
       - name: Reject empty or incomplete release SBOM
         run: python scripts/validate-release-sbom.py dist/anopki.sbom.cdx.json
       - name: Retain SBOM for diagnosis if validation fails

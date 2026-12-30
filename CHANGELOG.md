@@ -8,16 +8,27 @@ in [release evidence](docs/reference/release-evidence.md#publication-history).
 
 ## Unreleased — after alpha.1
 
+- Verified 2026-12-30 at code revision
+  `57dd1443777a92aa8042d25564d7a6a65f4a34b7` (main at verification): includes
+  merged #72–#81, including PKI-29 #75–#79 (SBOM version, build-number
+  separation, audit evidence, version tests, and canonical version validation
+  #79), docs alignment (#80), and docs refresh (#81).
+  [Main CI run 52617401893](https://github.com/anothel/AnoPKI-Community/actions/runs/52617401893)
+  succeeded; the preceding #80 main CI run 52605540389 and #79 main CI run
+  52596505541 also succeeded.
 - Phase 5: real lego and Certbot single-name issuance (PRs #24/#25), two-name
   issuance (#26), Certbot forced renewal (#27), and lego renewal (#28).
   See [client compatibility](docs/acme-client-compatibility.md) for precise
-  modes, environments and limitations; Issue #21 remains open.
+  modes, environments and limitations. Issue #21 closed for those HTTP-01
+  scenarios. PKI-27 tracks elapsed-time renewal and fresh-order authorization.
 - Scoped RFC revocation (#32), following the historical contract-gap evidence
   (#30): issuing-account and matching-certificate-key requests, optional numeric
   reasons, and signed CRL/OCSP evidence. See [revocation](docs/acme-revocation.md).
   Cross-account identifier authority remains deferred under Issue #31.
-- Audit CI diagnostics (#33); audit intermittency #29 and PostgreSQL
-  intermittency #5 remain unresolved.
+- Audit CI diagnostics (#33). Issues #29 (audit hash-chain intermittency) and #5
+  (PostgreSQL intermittency) closed as completed on 2026-12-05 after 10/10
+  repeated trials passed; the cause remained unreproduced and residual risk is
+  recorded.
 
 ## Published evaluation-only alpha.1 — 2026-11-15
 

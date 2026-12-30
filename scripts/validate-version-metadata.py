@@ -34,7 +34,10 @@ def main() -> None:
     args = parser.parse_args()
     root = args.root.resolve()
     version = require_text(root, root / "VERSION", []).strip()
-    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
+    if not re.fullmatch(
+        r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
+        version,
+    ):
         fail("VERSION must be MAJOR.MINOR.PATCH with an optional SemVer prerelease")
 
     require_text(
@@ -61,7 +64,8 @@ def main() -> None:
         [
             'VERSION="$(cat VERSION)"',
             'test "${GITHUB_REF_NAME#v}" = "$VERSION"',
-            "-X main.serviceVersion=${VERSION}",
+            "-X main.serviceVersion=${VERSION} -X main.serviceBuildNumber=${GITHUB_RUN_NUMBER} ",
+            "vcs.modified=false",
             "anopki-service-v${VERSION}-linux-amd64.tar.gz",
             "anopki-core-v${VERSION}-linux-amd64.tar.gz",
             "anopki-backend-info.json",
