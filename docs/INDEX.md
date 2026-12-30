@@ -62,6 +62,7 @@ This index is the public entry point for repository documentation. Keep it short
 | --- | --- |
 | [Local verification](runbooks/local-verification.md) | Contributor checks and optional drills. |
 | [Manual demo](runbooks/manual-demo.md) | Local end-to-end enrollment lifecycle demo. |
+| [Linux single server](runbooks/linux-single-server.md) | Install, first certificate, renewal, revocation, backup, restore, upgrade, rollback, and candidate checklist. |
 | [Production deployment](runbooks/production-deployment.md) | Production architecture, secure sample config, startup checks, and rollback link. |
 | [Production hardening checklist](runbooks/production-hardening-checklist.md) | Required checks before production-like deployment. |
 | [Production recovery](runbooks/production-recovery.md) | Backup, rollback, restore, and disaster-recovery drill rules. |

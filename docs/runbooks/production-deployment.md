@@ -4,7 +4,8 @@ This guide is the minimum production shape for `AnoPKI`. It assumes a
 trusted operator controls the database, key provider, reverse proxy, and backup
 system.
 Use the [production hardening checklist](production-hardening-checklist.md)
-before any production-like deployment.
+before any production-like deployment. For one Linux server, follow the
+[Linux single-server runbook](linux-single-server.md), which has every command.
 
 ## Required Architecture
 
@@ -21,7 +22,9 @@ before any production-like deployment.
 
 ## Secure Sample Environment
 
-Use placeholders only. Do not commit real values.
+Use placeholders only. Do not commit real values. This example is for Windows,
+where file signing keys are not supported in production. For Linux, use the
+settings in the [Linux single-server runbook](linux-single-server.md#5-configure-and-start).
 
 ```powershell
 $env:ANOPKI_ENV = "production"
@@ -83,7 +86,7 @@ outside `AnoPKI`. The audit log does not show certificates signed that way.
 
 5. Set `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true` on every node, then restart.
 6. Check that `GET /readyz` succeeds and that `GET /version` reports
-   `file_provider_allowed_in_production: true`.
+   `key_provider_policy.file_provider_allowed_in_production` as `true`.
 7. Encrypt key backups and store them apart from database backups.
 
 If a key file may have been copied, treat the intermediate as compromised:
@@ -100,8 +103,10 @@ Before allowing traffic, verify:
 4. `GET /trust/anchors` returns expected trust anchors.
 5. `GET /issuers/{id}/crl` returns the latest CRL for every active issuer.
 6. A known-good OCSP request returns `successful`.
-7. `POST /audit-events/repair/issuance` returns zero repairs after restore or
-   migration checks.
+7. `GET /audit-events/integrity` reports `valid=true`.
+
+`POST /audit-events/repair/issuance` is not a check: it writes missing audit
+events. Do not call it while the audit chain is invalid.
 
 ## Deployment Steps
 
@@ -113,8 +118,8 @@ Before allowing traffic, verify:
    non-production issuance profile.
 6. Start remaining nodes.
 7. Confirm outbox and expiration scan workers are running on the intended nodes.
-8. Remove any temporary bootstrap API key from runtime config after operator
-   keys exist.
+8. Disable the bootstrap API key through the API after operator keys exist, then
+   remove it from the runtime config.
 
 ## Do Not Enable In Production
 
@@ -128,5 +133,6 @@ Before allowing traffic, verify:
 ## Rollback
 
 Prefer roll-forward. If rollback is required, follow
+[Roll back](linux-single-server.md#14-roll-back) on a single server, or the
 [Production Recovery Runbook](production-recovery.md). Do not edit
 `schema_migrations` manually and do not replay all outbox rows blindly.

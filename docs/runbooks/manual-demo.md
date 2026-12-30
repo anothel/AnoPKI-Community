@@ -54,6 +54,10 @@ if ($LASTEXITCODE -ne 0) { throw "Could not generate the leaf CSR." }
 
 The explicit request config keeps the leaf SANs independent of the default OpenSSL request configuration.
 
+`AnoPKI` requires a subject key identifier in the issuer certificate. The default
+OpenSSL 3 configuration adds it. If `POST /issuers` returns 400, add
+`-addext "subjectKeyIdentifier=hash"` to the `req -x509` command.
+
 ## Start Service
 
 Run from `service\` in a separate terminal:

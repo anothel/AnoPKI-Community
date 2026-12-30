@@ -233,7 +233,7 @@ Environment variables:
 | `ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES` | empty | Comma-separated private networks that HTTP-01 may reach on ports 80 and 443. Empty refuses every private address. |
 | `ANOPKI_ACME_BOOTSTRAP_ISSUER_KEY_REF` | `.tmp/acme-smoke/acme-smoke-issuer.key` | Local smoke CA private key path used only when ACME defaults bootstrap is enabled. |
 
-Initial schema migration runs on startup before the HTTP server starts. SQLite uses `internal/store/migrations/0001_init_sqlite.sql`; `pgx` uses `internal/store/migrations/0001_init.sql`. The service refuses to start, and `/readyz` fails, when the database has a newer schema version than the build supports.
+Initial schema migration runs on startup before the HTTP server starts. SQLite uses `internal/store/migrations/0001_init_sqlite.sql`; `pgx` uses `internal/store/migrations/0001_init.sql`. Version 2 adds the audit hash chain from `0002_audit_hash_chain_sqlite.sql` or `0002_audit_hash_chain.sql`. Every start also adds columns and tables that older databases lack. The service refuses to start, and `/readyz` fails, when the database has a newer schema version than the build supports.
 
 ## Manual Verification
 

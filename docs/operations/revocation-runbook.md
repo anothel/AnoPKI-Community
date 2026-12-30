@@ -2,12 +2,15 @@
 
 ## Reasons
 
-- key compromise
-- CA compromise
-- affiliation changed
-- superseded
-- cessation of operation
-- privilege withdrawn
+Use these exact values for `reason`:
+
+- `key_compromise`
+- `ca_compromise`
+- `affiliation_changed`
+- `superseded`
+- `cessation_of_operation`
+- `privilege_withdrawn`
+- `unspecified`
 
 ## Procedure
 
@@ -18,6 +21,8 @@
 5. Test OCSP response for affected serial.
 6. Start replacement issuance when service must continue.
 7. Record incident link and follow-up action.
+
+The [Linux single-server runbook](../runbooks/linux-single-server.md#10-revoke-and-publish-status) has the API calls.
 
 ## References
 

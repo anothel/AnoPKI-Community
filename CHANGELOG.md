@@ -18,6 +18,13 @@ in [release evidence](docs/reference/release-evidence.md#publication-history).
 - Added `ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES`, which lets HTTP-01 reach
   the listed private networks. Private addresses are still refused by default.
 - The service now refuses a database that a newer version has migrated.
+- Added the [Linux single-server runbook](docs/runbooks/linux-single-server.md) for
+  installation, issuance, renewal, revocation, backup, restore, upgrade and
+  rollback with PostgreSQL 16.
+- Corrected the bootstrap key guide. Removing `ANOPKI_BOOTSTRAP_API_KEY` from the
+  settings does not disable the key; disable it through the API.
+- Corrected `profile_id` in the OpenAPI spec. The spec said
+  `certificate_profile_id`, which the API rejects.
 - Added `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION`, an explicit opt-in that lets
   issuers and OCSP responders use key files when `ANOPKI_ENV=production`. File
   keys are still refused by default. See
