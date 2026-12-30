@@ -514,3 +514,26 @@ func testSQLiteIndexExists(t *testing.T, db *sql.DB, index string) bool {
 	}
 	return name == index
 }
+
+func TestMigrationRejectsDatabaseFromNewerVersion(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("sql.Open returned error: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if err := ApplyInitialMigration(ctx, db, "sqlite"); err != nil {
+		t.Fatalf("ApplyInitialMigration returned error: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE schema_migrations SET version = 3 WHERE version = 2`); err != nil {
+		t.Fatalf("set newer version: %v", err)
+	}
+	for name, check := range map[string]func(context.Context, *sql.DB, string) error{
+		"apply": ApplyInitialMigration, "check": CheckInitialMigration,
+	} {
+		if err := check(ctx, db, "sqlite"); err == nil || !strings.Contains(err.Error(), "newer than this build supports") {
+			t.Errorf("%s error = %v, want newer schema error", name, err)
+		}
+	}
+}

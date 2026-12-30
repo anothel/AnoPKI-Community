@@ -95,6 +95,22 @@ exact-commit CI run; the new Linux row has reproducible execution evidence.
   public DNS/port-80 operation and the Windows non-admin gap remain outside it.
 
 
+## Production mode evidence
+
+Local run on Ubuntu 24.04 with PostgreSQL 16 and `ANOPKI_ENV=production`, using
+the `ANOPKI_ACME_*_ID` settings and one allowed private network. The service was
+behind nginx, which terminated TLS and set `X-Forwarded-Proto: https`.
+
+- Certbot 5.6.0: HTTP-01 on a private address at port 80, issuance, forced
+  renewal and revocation.
+- lego v4.35.2: issuance and renewal on the same address.
+- Refused: a name outside the profile, and a host on a private network that was
+  not listed. The service sent no request to that host.
+
+[`run-production-renewal.sh`](../scripts/acme-smoke/README.md#production-mode-postgresql-and-a-private-address)
+repeats Certbot issuance and ordinary renewal in this mode. Only a shortened run
+with a 4-minute certificate has passed. The 13-hour run is still pending.
+
 ## Multi-name HTTP-01 evidence
 
 The separate `ACME multi-name lego HTTP-01` and

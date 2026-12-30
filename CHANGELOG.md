@@ -8,6 +8,14 @@ in [release evidence](docs/reference/release-evidence.md#publication-history).
 
 ## Unreleased — after alpha.1
 
+- Standard ACME clients such as Certbot and lego can now get certificates in
+  production mode. `ANOPKI_ACME_IDENTITY_ID`, `ANOPKI_ACME_ISSUER_ID` and
+  `ANOPKI_ACME_PROFILE_ID` select the records for ACME orders.
+- Production mode no longer lets an ACME client choose the identity, issuer or
+  profile, and refuses ACME names that the profile does not list.
+- Added `ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES`, which lets HTTP-01 reach
+  the listed private networks. Private addresses are still refused by default.
+- The service now refuses a database that a newer version has migrated.
 - Added `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION`, an explicit opt-in that lets
   issuers and OCSP responders use key files when `ANOPKI_ENV=production`. File
   keys are still refused by default. See
