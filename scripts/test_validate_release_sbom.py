@@ -67,14 +67,22 @@ def pinned_inventory(version: str) -> dict:
     return current
 
 
-def test_public_version_excludes_internal_build_number() -> None:
-    for version in ("1.0.0", "0.1.0-alpha.1"):
-        run_case(pinned_inventory("v" + version), 0, version=version)
-    for internal in ("1.0.0.0", "1.0.0.42"):
-        inventory = pinned_inventory("v" + internal)
-        # Reject even when VERSION, component version and PURL agree.
-        run_case(inventory, 1, "VERSION must be", version=internal)
-        run_case(inventory, 1, SERVICE, version="1.0.0")
+def test_public_version_contract() -> None:
+    valid = ("1.0.0", "0.1.0-alpha.1", "10.20.300-rc.2")
+    invalid = ("01.0.0", "1.00.0", "1.0.00", "١.٠.٠", "１.０.０", "1.0.0.0", "1.0.0.42")
+    for version in valid + invalid:
+        # Keep VERSION, service component and PURL consistent in both Syft formats.
+        legacy = copy.deepcopy(VALID)
+        legacy["components"][2].update(
+            version="v" + version,
+            purl=f"pkg:golang/github.com/anothel/anopki@v{version}#service",
+        )
+        for inventory in (legacy, pinned_inventory("v" + version)):
+            if version in valid:
+                run_case(inventory, 0, version=version)
+            else:
+                run_case(inventory, 1, "VERSION must be", version=version)
+                run_case(inventory, 1, SERVICE, version="1.0.0")
 
 
 def test_pinned_syft_and_service_identity() -> None:
@@ -160,7 +168,7 @@ def test_missing_file_fails() -> None:
 
 if __name__ == "__main__":
     test_valid_inventory_passes()
-    test_public_version_excludes_internal_build_number()
+    test_public_version_contract()
     test_pinned_syft_and_service_identity()
     test_empty_inventory_fails()
     test_non_go_inventory_fails()

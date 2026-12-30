@@ -7,8 +7,7 @@ Future work only. Delivered changes and release history belong in the
 
 ## Remaining evaluation work
 
-- Verify elapsed-time Certbot renewal and rejection of premature finalization
-  for a fresh order under [PKI-27](https://anothel.atlassian.net/browse/PKI-27).
+- Verify elapsed-time Certbot renewal under [PKI-27](https://anothel.atlassian.net/browse/PKI-27).
   [Issue #21](https://github.com/anothel/AnoPKI-Community/issues/21) closed for
   the [documented HTTP-01 scenarios](acme-client-compatibility.md).
 
