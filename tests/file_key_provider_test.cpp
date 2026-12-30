@@ -414,6 +414,19 @@ void test_environment_policy()
 	require(provider_policy_from_environment().production_mode, "normalized production environment policy not detected");
 	set_anopki_env("development");
 	require(!provider_policy_from_environment().production_mode, "development environment treated as production");
+#if !defined(_WIN32)
+	set_anopki_env("production");
+	unsetenv("ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION");
+	require(!provider_policy_from_environment().allow_file_provider_in_production, "file keys must be refused by default");
+	for (const char *value : {"", "false", "1", "yes", "truee"})
+	{
+		setenv("ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION", value, 1);
+		require(!provider_policy_from_environment().allow_file_provider_in_production, "only true may allow production file keys");
+	}
+	setenv("ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION", " True ", 1);
+	require(provider_policy_from_environment().allow_file_provider_in_production, "production file key opt-in not detected");
+	unsetenv("ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION");
+#endif
 }
 
 void test_success_and_golden_equivalence(const TempDirectory &temp)
@@ -661,6 +674,23 @@ void test_failures_and_no_fallback(const TempDirectory &temp)
 	    },
 	    ProviderErrorCode::exportability_violation,
 	    "policy");
+
+#if !defined(_WIN32)
+	production.allow_file_provider_in_production = true;
+	const auto resolve_in_production = [&] {
+		return resolve_certificate_signing_key(
+		    "file:" + valid_path.string(), "rsa_with_sha256", issuer.get(), production);
+	};
+	using std::filesystem::perms;
+	for (const perms extra : {perms::group_read, perms::others_read, perms::group_write})
+	{
+		std::filesystem::permissions(valid_path, perms::owner_read | perms::owner_write | extra);
+		expect_provider_error(
+		    [&] { (void)resolve_in_production(); }, ProviderErrorCode::not_ready, "permissions", valid_path.filename().string());
+	}
+	std::filesystem::permissions(valid_path, perms::owner_read);
+	require(resolve_in_production().native_handle() != nullptr, "owner-only production file key was refused");
+#endif
 
 	// A valid file exists at the suffix, but an unsupported provider reference
 	// must fail at resolution and must not retry it as a file path.

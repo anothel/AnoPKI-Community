@@ -86,7 +86,7 @@ SigningKeyHandle resolve_signing_key_with_provider(
 	{
 		fail(ProviderErrorCode::not_ready, metadata, "readiness");
 	}
-	if (request.policy.production_mode && metadata.exportable)
+	if (request.policy.production_mode && metadata.exportable && !file_exception_applies(request.policy, metadata))
 	{
 		fail(ProviderErrorCode::exportability_violation, metadata, "policy");
 	}

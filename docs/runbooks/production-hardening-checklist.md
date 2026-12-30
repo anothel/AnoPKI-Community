@@ -29,8 +29,10 @@ this checklist does not make a deployment production-stable by itself.
 
 - PostgreSQL used for shared production state.
 - Database backups encrypted and restore-tested.
-- Issuer and OCSP local file keys are absent; production readiness rejects local
-  file providers until HSM/KMS or PKCS#11 signing exists.
+- Issuer and OCSP local file keys are absent, or
+  `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true` is a recorded decision and the steps in
+  [file keys in production](production-deployment.md#file-keys-in-production)
+  are done.
 - File-key paths excluded from audit metadata, SIEM export, and support bundles.
 
 ## Verification
@@ -46,7 +48,7 @@ this checklist does not make a deployment production-stable by itself.
 
 ## Open Gaps To Accept
 
-- File-provider signing is isolated and rejected in production, but no real non-exportable HSM/KMS/PKCS#11 provider is implemented.
+- File-provider signing is isolated and rejected in production by default, but no real non-exportable HSM/KMS/PKCS#11 provider is implemented.
 - The local Audit hash chain is implemented, but independent external anchoring and SIEM export remain deployment-specific gaps.
 - DNS-01 and EAB are deferred until real integrations exist.
 - Deploy adapters and post-deployment synthetic checks wait for selected targets.

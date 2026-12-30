@@ -86,9 +86,10 @@ product-profile fallback.
 The file provider is explicitly:
 
 - provider class `file`,
-- local/development only,
+- for local development, unless an operator opts in for production,
 - exportable,
-- rejected when `ANOPKI_ENV=production`,
+- rejected when `ANOPKI_ENV=production`, unless
+  `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true`,
 - never a fallback target for another provider reference.
 
 ## Single-Provider Resolver And Test Contract
@@ -97,7 +98,7 @@ The adapter-private resolver accepts exactly one already-selected provider. It
 has no provider list, does not know about `FileKeyProvider`, and cannot search
 for an alternative implementation. Before acquisition it rejects invalid or
 unsupported references, unavailable providers, and exportable providers in
-production. After acquisition it verifies that provider metadata, operation identity, requested algorithm, key algorithm,
+production, except a file provider the operator allowed. After acquisition it verifies that provider metadata, operation identity, requested algorithm, key algorithm,
 binding verification, and `fallback_used=false` evidence match the selected provider and
 request.
 
@@ -180,6 +181,7 @@ approval before implementation.
   golden and integration tests.
 - A test-only software-token provider pins the generic resolver contract without
   becoming a runtime or production provider.
-- Production still rejects the exportable file provider.
+- Production still rejects the exportable file provider by default. The explicit
+  opt-in was added on 2026-12-30.
 - Enterprise synchronizes this reviewed Community change only after the
   Community commit SHA is known.

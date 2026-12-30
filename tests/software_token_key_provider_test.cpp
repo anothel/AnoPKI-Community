@@ -325,6 +325,15 @@ void test_exportable_provider_rejected_before_acquire()
 	    "software-token-test",
 	    "policy");
 	require(provider.acquire_count() == 0, "exportable production provider reached acquire");
+
+	// The file-key opt-in must not admit any other exportable provider class.
+	policy.allow_file_provider_in_production = true;
+	expect_error(
+	    [&] { static_cast<void>(resolve_signing_key_with_provider(provider, request_for(issuer.get(), policy))); },
+	    ProviderErrorCode::exportability_violation,
+	    "software-token-test",
+	    "policy");
+	require(provider.acquire_count() == 0, "file-key opt-in admitted another exportable provider");
 }
 
 void test_provider_failure_has_no_fallback()

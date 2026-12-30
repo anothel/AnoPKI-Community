@@ -8,6 +8,13 @@ in [release evidence](docs/reference/release-evidence.md#publication-history).
 
 ## Unreleased — after alpha.1
 
+- Added `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION`, an explicit opt-in that lets
+  issuers and OCSP responders use key files when `ANOPKI_ENV=production`. File
+  keys are still refused by default. See
+  [file keys in production](docs/runbooks/production-deployment.md#file-keys-in-production).
+- Production mode now also refuses a file key when an OCSP responder is rotated.
+- Fixed `POST /ocsp` returning `invalid request` for certificates issued by an
+  intermediate CA. The issuer name hash used the parent CA's name.
 - Verified 2026-12-30 at code revision
   `57dd1443777a92aa8042d25564d7a6a65f4a34b7` (main at verification): includes
   merged #72–#81, including PKI-29 #75–#79 (SBOM version, build-number

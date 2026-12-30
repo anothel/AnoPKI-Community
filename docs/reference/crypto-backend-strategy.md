@@ -19,7 +19,7 @@ The selected artifact reports backend identity, dependency/version, readiness, c
 
 Backend selection and key-provider selection are separate boundaries.
 
-Community currently ships only an adapter-private file provider for local/development certificate, CRL and OCSP signing. It is exportable and rejected in production. The test-only software-token implementation is contract evidence only and is not shipped.
+Community currently ships only an adapter-private file provider for certificate, CRL and OCSP signing. It is exportable and rejected in production unless the operator sets `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true`. The test-only software-token implementation is contract evidence only and is not shipped.
 
 ## External extension boundary
 
