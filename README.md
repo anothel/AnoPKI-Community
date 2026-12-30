@@ -6,7 +6,7 @@ AnoPKI Community manages certificates for private PKI. Submit a signing request,
 apply approval policy, issue a certificate and publish its revocation status
 through a single Go HTTP service backed by a C++20 core.
 
-[Quick start](#quick-start) · [API guide](service/README.md) · [Documentation](docs/INDEX.md) · [Current status](#current-status)
+[Quick start](#quick-start) · [Linux server](docs/runbooks/linux-single-server.md) · [API guide](service/README.md) · [Documentation](docs/INDEX.md) · [Current status](#current-status)
 
 The published `v0.1.0-alpha.1` is for evaluation. The examples below use `main`.
 
@@ -88,6 +88,7 @@ curl -i -H "X-Actor: local-demo" http://127.0.0.1:8080/identities
 
 On Windows use `curl.exe` in place of `curl`. Follow the [manual demo](docs/runbooks/manual-demo.md)
 to enroll an identity, approve a request and inspect the issued certificate.
+For a single Linux server with PostgreSQL 16, see the [Linux single-server runbook](docs/runbooks/linux-single-server.md).
 
 ## Security
 
