@@ -3,6 +3,7 @@ package store
 
 import (
 	"context"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -11,7 +12,8 @@ import (
 )
 
 type MemoryStore struct {
-	mu sync.RWMutex
+	renewalLedger renewalLedger59
+	mu            sync.RWMutex
 
 	identities        map[string]domain.Identity
 	issuers           map[string]domain.Issuer
@@ -67,6 +69,7 @@ func (s *MemoryStore) WithinTx(ctx context.Context, fn func(Repository) error) e
 	defer s.mu.Unlock()
 
 	tx := &memoryTx{
+		renewalLedger:     maps.Clone(s.renewalLedger),
 		identities:        cloneIdentities(s.identities),
 		issuers:           cloneIssuers(s.issuers),
 		ocspResponders:    cloneOCSPResponders(s.ocspResponders),
@@ -93,6 +96,7 @@ func (s *MemoryStore) WithinTx(ctx context.Context, fn func(Repository) error) e
 		return err
 	}
 
+	s.renewalLedger = tx.renewalLedger
 	s.identities = tx.identities
 	s.issuers = tx.issuers
 	s.ocspResponders = tx.ocspResponders
@@ -1309,6 +1313,7 @@ func listACMEChallengesByAuthorization(challenges map[string]domain.ACMEChalleng
 }
 
 type memoryTx struct {
+	renewalLedger     renewalLedger59
 	identities        map[string]domain.Identity
 	issuers           map[string]domain.Issuer
 	ocspResponders    map[string]domain.OCSPResponder

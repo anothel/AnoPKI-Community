@@ -144,7 +144,31 @@ func main() {
 	}
 }
 
-func run() (result error) {
+func run() error {
+	return runWithRenewal59(startupVerifier59())
+}
+
+// A trusted internal caller must attest to the exact database and its
+// provisioned ledger before the keyed handler can be installed. The default build
+// supplies no verifier and therefore preserves legacy routing.
+type verifyLedger59 func(context.Context, *sql.DB, string) error
+
+func serverForRenewal59(ctx context.Context, svc *lifecycle.Service, auth httpapi.AuthConfig, acme httpapi.ACMEConfig, db *sql.DB, driver string, verify verifyLedger59) (*httpapi.Server, error) {
+	if verify == nil {
+		return httpapi.NewWithAuthAndACME(svc, auth, acme), nil
+	}
+	if svc == nil || auth.Mode != httpapi.AuthModeAPIKey || db == nil || (driver != "pgx" && driver != "sqlite") {
+		return nil, fmt.Errorf("keyed renewal requires API key authentication and a supported store")
+	}
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := checkLedger59(probe, db, driver, verify); err != nil {
+		return nil, err
+	}
+	return httpapi.NewWithKeyedRenewal(svc, auth, acme, nil)
+}
+
+func runWithRenewal59(verify verifyLedger59) (result error) {
 	startedAt := time.Now().UTC()
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -201,6 +225,14 @@ func run() (result error) {
 	defer func() { result = closeAfterDrain(db, result) }()
 
 	if err := observeOperation("db", "migration", func() error {
+		if verify != nil {
+			if authCfg.HTTP.Mode != httpapi.AuthModeAPIKey {
+				return fmt.Errorf("keyed renewal requires API key authentication")
+			}
+			probe, cancel := context.WithTimeout(rootCtx, 10*time.Second)
+			defer cancel()
+			return checkLedger59(probe, db, dbDriver, verify)
+		}
 		return store.ApplyInitialMigration(rootCtx, db, dbDriver)
 	}); err != nil {
 		return fmt.Errorf("apply database migration: %w", err)
@@ -293,7 +325,10 @@ func run() (result error) {
 		acmeHTTPConfig.NonceStore = httpapi.NewSQLACMENonceStore(db, dbDriver)
 		logStructured(log.Printf, "acme_nonce_store.enabled", map[string]any{"store": "sql"})
 	}
-	server := httpapi.NewWithAuthAndACME(svc, authCfg.HTTP, acmeHTTPConfig)
+	server, err := serverForRenewal59(rootCtx, svc, authCfg.HTTP, acmeHTTPConfig, db, dbDriver, verify)
+	if err != nil {
+		return err
+	}
 	var workers []func(context.Context)
 	if outboxCfg.Enabled {
 		webhookHandler := lifecycle.NewWebhookOutboxHandler(repo, nil)
@@ -316,7 +351,7 @@ func run() (result error) {
 		Commit:            serviceCommit,
 		BuildTime:         serviceBuildTime,
 		StartedAt:         startedAt,
-		Ready:             newServiceReadinessCheck(db, dbDriver, repo, coreBin, productionFileKeys),
+		Ready:             serviceReadiness59(db, dbDriver, repo, coreBin, productionFileKeys, verify),
 		Backend:           backendInfo,
 		KeyProviderPolicy: communityKeyProviderPolicyMetadata(productionFileKeys),
 	})
@@ -440,13 +475,25 @@ func isSecretLogField(key string) bool {
 		strings.Contains(key, "private_key")
 }
 
+func checkLedger59(ctx context.Context, db *sql.DB, driver string, verify verifyLedger59) error {
+	if verify == nil || ctx.Err() != nil || verify(ctx, db, driver) != nil || !store.ReadableLedger59(ctx, db, driver) || ctx.Err() != nil {
+		return fmt.Errorf("renewal ledger unavailable")
+	}
+	return nil
+}
+
 func newServiceReadinessCheck(db *sql.DB, driver string, repo store.Repository, coreBin string, productionFileKeys bool) func(context.Context) error {
+	return serviceReadiness59(db, driver, repo, coreBin, productionFileKeys, nil)
+}
+
+func serviceReadiness59(db *sql.DB, driver string, repo store.Repository, coreBin string, productionFileKeys bool, verify verifyLedger59) func(context.Context) error {
 	keyPolicy := keyRefReadinessPolicy{
 		Production:            isProductionEnv(os.Getenv("ANOPKI_ENV")),
 		AllowFileInProduction: productionFileKeys,
 	}
+	readyDB := databaseReadiness59(db, driver, verify)
 	return func(ctx context.Context) error {
-		if err := newDatabaseReadinessCheck(db, driver)(ctx); err != nil {
+		if err := readyDB(ctx); err != nil {
 			return err
 		}
 		if err := checkCoreCLI(coreBin); err != nil {
@@ -457,6 +504,9 @@ func newServiceReadinessCheck(db *sql.DB, driver string, repo store.Repository, 
 }
 
 func newDatabaseReadinessCheck(db *sql.DB, driver string) func(context.Context) error {
+	return databaseReadiness59(db, driver, nil)
+}
+func databaseReadiness59(db *sql.DB, driver string, verify verifyLedger59) func(context.Context) error {
 	return func(ctx context.Context) error {
 		return observeOperation("db", "readiness", func() error {
 			readyCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -464,7 +514,13 @@ func newDatabaseReadinessCheck(db *sql.DB, driver string) func(context.Context) 
 			if err := db.PingContext(readyCtx); err != nil {
 				return err
 			}
-			return store.CheckInitialMigration(readyCtx, db, driver)
+			if err := store.CheckInitialMigration(readyCtx, db, driver); err != nil {
+				return err
+			}
+			if verify != nil {
+				return checkLedger59(readyCtx, db, driver, verify)
+			}
+			return nil
 		})
 	}
 }
