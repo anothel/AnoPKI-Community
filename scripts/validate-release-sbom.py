@@ -23,7 +23,10 @@ def fail(message: str) -> None:
 def required_versions() -> dict[str, str]:
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     # Keep the public version contract used by generate-release-metadata.py.
-    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
+    if not re.fullmatch(
+        r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
+        version,
+    ):
         fail("VERSION must be MAJOR.MINOR.PATCH with an optional SemVer prerelease")
     versions = {SERVICE: "v" + version}
     modules = (ROOT / "service/go.mod").read_text(encoding="utf-8")
