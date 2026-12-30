@@ -110,6 +110,7 @@ type Service struct {
 	acmeHTTP01Verifier           ACMEHTTP01Verifier
 	apiKeyPepper                 string
 	productionPolicy             bool
+	productionFileKeys           bool
 	publicTLSMaxValidityOverride time.Duration
 	publicTLSCAAPolicy           *PublicTLSCAAPolicy
 	publicTLSLintHook            PublicTLSLintHook
@@ -523,6 +524,16 @@ func (s *Service) EnableProductionPolicy() {
 	s.productionPolicy = true
 }
 
+// AllowProductionFileKeys lets issuers and OCSP responders use exportable file
+// keys while the production policy is enabled. It is an explicit operator choice.
+func (s *Service) AllowProductionFileKeys() {
+	s.productionFileKeys = true
+}
+
+func (s *Service) fileKeysBlocked() bool {
+	return s.productionPolicy && !s.productionFileKeys
+}
+
 func (s *Service) SetKeyProvider(provider keyref.Provider) error {
 	if provider == nil {
 		return domain.ErrInvalidRequest
@@ -871,7 +882,7 @@ func (s *Service) CreateIdentity(ctx context.Context, actor string, req CreateId
 }
 
 func (s *Service) CreateIssuer(ctx context.Context, actor string, req CreateIssuerRequest) (domain.Issuer, error) {
-	if err := validateCreateIssuerRequest(req, s.productionPolicy); err != nil {
+	if err := validateCreateIssuerRequest(req, s.fileKeysBlocked()); err != nil {
 		return domain.Issuer{}, err
 	}
 
@@ -915,7 +926,7 @@ func (s *Service) CreateOCSPResponder(ctx context.Context, actor string, req Cre
 	if isBlank(req.IssuerID) || isBlank(req.Name) || isBlank(req.CertificatePEM) || isBlank(req.KeyRef) {
 		return domain.OCSPResponder{}, domain.ErrInvalidRequest
 	}
-	if s.productionPolicy && keyref.Class(req.KeyRef) == keyref.ClassFile {
+	if s.fileKeysBlocked() && keyref.Class(req.KeyRef) == keyref.ClassFile {
 		return domain.OCSPResponder{}, domain.ErrInvalidRequest
 	}
 	if err := validateSupportedSigningKeyRef(req.KeyRef); err != nil {
@@ -1018,6 +1029,9 @@ func (s *Service) DisableOCSPResponder(ctx context.Context, actor string, issuer
 
 func (s *Service) RotateOCSPResponder(ctx context.Context, actor string, req RotateOCSPResponderRequest) (domain.OCSPResponder, error) {
 	if isBlank(req.IssuerID) || isBlank(req.Name) || isBlank(req.CertificatePEM) || isBlank(req.KeyRef) {
+		return domain.OCSPResponder{}, domain.ErrInvalidRequest
+	}
+	if s.fileKeysBlocked() && keyref.Class(req.KeyRef) == keyref.ClassFile {
 		return domain.OCSPResponder{}, domain.ErrInvalidRequest
 	}
 
@@ -4448,11 +4462,11 @@ func validateCreateIdentityRequest(req CreateIdentityRequest, productionPolicy b
 	return nil
 }
 
-func validateCreateIssuerRequest(req CreateIssuerRequest, productionPolicy bool) error {
+func validateCreateIssuerRequest(req CreateIssuerRequest, fileKeysBlocked bool) error {
 	if isBlank(req.Name) || !isValidIssuerKind(req.Kind) || isBlank(req.CertificatePEM) || isBlank(req.KeyRef) {
 		return domain.ErrInvalidRequest
 	}
-	if productionPolicy && keyref.Class(req.KeyRef) == keyref.ClassFile {
+	if fileKeysBlocked && keyref.Class(req.KeyRef) == keyref.ClassFile {
 		return domain.ErrInvalidRequest
 	}
 	if err := validateSupportedSigningKeyRef(req.KeyRef); err != nil {

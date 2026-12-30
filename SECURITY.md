@@ -78,7 +78,10 @@ If a secret is committed or exposed, assume compromise. Remove it from active us
 The following areas are deferred and not selected:
 
 - HSM, KMS, and PKCS#11 production providers are `DEFERRED / NOT_SELECTED`;
-  current file-provider signing is local/development only.
+  file-provider signing uses exportable keys and is refused in production by
+  default. An operator can opt in with `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true`;
+  anyone who controls the service account or host can then copy the signing key.
+  See [file keys in production](docs/runbooks/production-deployment.md#file-keys-in-production).
 - Signing-result audit correlation uses a redacted private C++ sidecar. It is not
   a public API/CLI payload and must never contain raw key references, paths,
   credentials, PINs, PEM data, or private-key material.

@@ -479,7 +479,7 @@ func TestOperationalHandlerExposesHealthReadyAndVersion(t *testing.T) {
 		Ready:             func(context.Context) error { return nil },
 		StartedAt:         time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC),
 		Backend:           backend,
-		KeyProviderPolicy: communityKeyProviderPolicyMetadata(),
+		KeyProviderPolicy: communityKeyProviderPolicyMetadata(false),
 	})
 
 	for _, path := range []string{"/healthz", "/readyz", "/version"} {
@@ -538,7 +538,7 @@ func TestServiceReadinessCheckRejectsMissingCoreCLI(t *testing.T) {
 	ctx := context.Background()
 	db, repo := newMigratedTestStore(t)
 
-	err := newServiceReadinessCheck(db, "sqlite", repo, filepath.Join(t.TempDir(), "missing-core"))(ctx)
+	err := newServiceReadinessCheck(db, "sqlite", repo, filepath.Join(t.TempDir(), "missing-core"), false)(ctx)
 	if err == nil || !strings.Contains(err.Error(), "core CLI") {
 		t.Fatalf("readiness error = %v, want core CLI error", err)
 	}
@@ -563,7 +563,7 @@ func TestServiceReadinessCheckRejectsMissingActiveKeyRef(t *testing.T) {
 		t.Fatalf("CreateIssuer returned error: %v", err)
 	}
 
-	err := newServiceReadinessCheck(db, "sqlite", repo, coreBin)(ctx)
+	err := newServiceReadinessCheck(db, "sqlite", repo, coreBin, false)(ctx)
 	if err == nil || !strings.Contains(err.Error(), "issuer key ref") {
 		t.Fatalf("readiness error = %v, want issuer key ref error", err)
 	}
@@ -589,7 +589,7 @@ func TestServiceReadinessCheckRejectsLocalFileKeyRefInProduction(t *testing.T) {
 		t.Fatalf("CreateIssuer returned error: %v", err)
 	}
 
-	err := newServiceReadinessCheck(db, "sqlite", repo, coreBin)(ctx)
+	err := newServiceReadinessCheck(db, "sqlite", repo, coreBin, false)(ctx)
 	if err == nil || !strings.Contains(err.Error(), "file key provider") {
 		t.Fatalf("readiness error = %v, want production file provider error", err)
 	}
@@ -628,7 +628,7 @@ func TestServiceReadinessCheckAcceptsActiveIssuerAndResponderKeyRefs(t *testing.
 		t.Fatalf("CreateOCSPResponder returned error: %v", err)
 	}
 
-	if err := newServiceReadinessCheck(db, "sqlite", repo, coreBin)(ctx); err != nil {
+	if err := newServiceReadinessCheck(db, "sqlite", repo, coreBin, false)(ctx); err != nil {
 		t.Fatalf("readiness returned error: %v", err)
 	}
 }

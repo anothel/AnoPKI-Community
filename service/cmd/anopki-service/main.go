@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -151,6 +152,10 @@ func run() (result error) {
 	if err != nil {
 		return fmt.Errorf("load auth config: %w", err)
 	}
+	productionFileKeys, err := loadProductionFileKeyOptIn(os.Getenv("ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION"), runtime.GOOS)
+	if err != nil {
+		return fmt.Errorf("load key provider config: %w", err)
+	}
 	outboxCfg, err := loadOutboxConfig()
 	if err != nil {
 		return fmt.Errorf("load outbox config: %w", err)
@@ -204,6 +209,12 @@ func run() (result error) {
 	svc := lifecycle.NewWithACMEHTTP01VerifierAndAPIKeyPepper(repo, coreRunner, lifecycle.RealClock{}, lifecycle.UUIDGenerator{}, acmeHTTP01Verifier, authCfg.APIKeyPepper)
 	if isProductionEnv(os.Getenv("ANOPKI_ENV")) {
 		svc.EnableProductionPolicy()
+	}
+	if productionFileKeys {
+		svc.AllowProductionFileKeys()
+		logStructured(log.Printf, "key_provider.production_file_keys_allowed", map[string]any{
+			"warning": "signing keys are exportable files on this host",
+		})
 	}
 	if publicTLSCfg.MaxValidity > 0 {
 		if err := svc.SetPublicTLSMaxValidity(publicTLSCfg.MaxValidity); err != nil {
@@ -279,9 +290,9 @@ func run() (result error) {
 		Commit:            serviceCommit,
 		BuildTime:         serviceBuildTime,
 		StartedAt:         startedAt,
-		Ready:             newServiceReadinessCheck(db, dbDriver, repo, coreBin),
+		Ready:             newServiceReadinessCheck(db, dbDriver, repo, coreBin, productionFileKeys),
 		Backend:           backendInfo,
-		KeyProviderPolicy: communityKeyProviderPolicyMetadata(),
+		KeyProviderPolicy: communityKeyProviderPolicyMetadata(productionFileKeys),
 	})
 
 	logServiceListening(log.Printf, addr, serviceVersion, serviceBuildNumber)
@@ -403,8 +414,11 @@ func isSecretLogField(key string) bool {
 		strings.Contains(key, "private_key")
 }
 
-func newServiceReadinessCheck(db *sql.DB, driver string, repo store.Repository, coreBin string) func(context.Context) error {
-	keyPolicy := keyRefReadinessPolicy{Production: isProductionEnv(os.Getenv("ANOPKI_ENV"))}
+func newServiceReadinessCheck(db *sql.DB, driver string, repo store.Repository, coreBin string, productionFileKeys bool) func(context.Context) error {
+	keyPolicy := keyRefReadinessPolicy{
+		Production:            isProductionEnv(os.Getenv("ANOPKI_ENV")),
+		AllowFileInProduction: productionFileKeys,
+	}
 	return func(ctx context.Context) error {
 		if err := newDatabaseReadinessCheck(db, driver)(ctx); err != nil {
 			return err

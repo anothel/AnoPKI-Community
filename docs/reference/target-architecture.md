@@ -18,7 +18,7 @@ backend-neutral Core
         v
 Community OpenSSL adapter
         |
-        +-- adapter-private FileKeyProvider (local/dev only)
+        +-- adapter-private FileKeyProvider (production by opt-in only)
         |
         v
 OpenSSL::Crypto
@@ -30,7 +30,7 @@ OpenSSL::Crypto
 - C++ Core owns backend-neutral PKI operation dispatch and stable operation errors.
 - OpenSSL-specific types remain under `src/backends/openssl`.
 - Certificate, CRL and OCSP signing resolve one provider exactly once.
-- Production rejects the exportable file provider before opening the key.
+- Production rejects the exportable file provider before opening the key, unless `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true`.
 - Actual signing evidence is produced only after the cryptographic operation succeeds.
 - Go readiness preflight cannot substitute for signing evidence.
 - No automatic provider, backend or product-profile fallback exists.

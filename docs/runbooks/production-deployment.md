@@ -58,6 +58,37 @@ $env:ANOPKI_PUBLIC_TLS_CAA_ALLOW_DNSSEC_INDETERMINATE = "false"
 Only set `ANOPKI_TRUSTED_PROXIES` when the service sits behind a trusted
 proxy that sets `X-Forwarded-For`. Use exact proxy IPs or CIDR ranges.
 
+## File Keys In Production
+
+`AnoPKI` has no HSM, KMS, or PKCS#11 provider yet, and production mode refuses
+key files by default. Without the opt-in below, a production service cannot sign
+certificates, CRLs, or OCSP responses.
+
+Accept this risk before you opt in: whoever controls the service account, the
+host, or an unencrypted backup of the key can copy it and sign certificates
+outside `AnoPKI`. The audit log does not show certificates signed that way.
+
+1. Keep the root CA key off the server. Create an intermediate CA offline and
+   copy only the intermediate key and the OCSP responder key to the host.
+2. Do not register the root as an issuer. `GET /readyz` fails when the key of a
+   registered issuer is absent. Give clients the root certificate separately.
+3. Run the service as its own account on Linux. The opt-in is not supported on
+   Windows.
+4. Make that account the owner of each key file and remove all other access:
+
+   ```sh
+   chown anopki:anopki /etc/anopki/keys/intermediate.key
+   chmod 600 /etc/anopki/keys/intermediate.key
+   ```
+
+5. Set `ANOPKI_ALLOW_FILE_KEYS_IN_PRODUCTION=true` on every node, then restart.
+6. Check that `GET /readyz` succeeds and that `GET /version` reports
+   `file_provider_allowed_in_production: true`.
+7. Encrypt key backups and store them apart from database backups.
+
+If a key file may have been copied, treat the intermediate as compromised:
+revoke it at the root, create a new intermediate, and reissue its certificates.
+
 ## Startup Checks
 
 Before allowing traffic, verify:
