@@ -195,6 +195,19 @@ WHERE version = 1`).Scan(&checksum, &dirty)
 	if err := ApplyInitialMigration(ctx, db, "pgx"); err != nil {
 		t.Fatalf("ApplyInitialMigration rerun returned error: %v", err)
 	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations (version, checksum, applied_at, dirty) VALUES (3, 'newer', now(), false)`); err != nil {
+		t.Fatalf("insert newer version: %v", err)
+	}
+	applyErr, checkErr := ApplyInitialMigration(ctx, db, "pgx"), CheckInitialMigration(ctx, db, "pgx")
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 3`); err != nil {
+		t.Fatalf("delete newer version: %v", err)
+	}
+	for _, err := range []error{applyErr, checkErr} {
+		if err == nil || !strings.Contains(err.Error(), "newer than this build supports") {
+			t.Fatalf("newer schema error = %v", err)
+		}
+	}
 }
 
 func TestApplyInitialMigrationSerializesConcurrentSQLiteStartup(t *testing.T) {

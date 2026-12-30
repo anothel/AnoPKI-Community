@@ -4745,6 +4745,25 @@ func validateACMEProfileLimits(req CreateACMEOrderRequest, profile domain.Certif
 	return nil
 }
 
+// validACMEDNSName accepts plain host names only. Every ACME order is validated
+// with HTTP-01, which proves control of one host. A wildcard would need DNS-01.
+func validACMEDNSName(name string) bool {
+	if len(name) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		for _, c := range label {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func validateCreateACMEOrderRequest(req CreateACMEOrderRequest, now time.Time) error {
 	if isBlank(req.AccountID) || isBlank(req.IdentityID) || isBlank(req.IssuerID) {
 		return domain.ErrInvalidRequest
@@ -4756,7 +4775,7 @@ func validateCreateACMEOrderRequest(req CreateACMEOrderRequest, now time.Time) e
 		return domain.ErrInvalidRequest
 	}
 	for _, dnsName := range req.RequestedDNSNames {
-		if isBlank(dnsName) {
+		if !validACMEDNSName(dnsName) {
 			return domain.ErrInvalidRequest
 		}
 	}

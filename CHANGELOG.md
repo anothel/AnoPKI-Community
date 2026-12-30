@@ -13,6 +13,8 @@ in [release evidence](docs/reference/release-evidence.md#publication-history).
   `ANOPKI_ACME_PROFILE_ID` select the records for ACME orders.
 - Production mode no longer lets an ACME client choose the identity, issuer or
   profile, and refuses ACME names that the profile does not list.
+- ACME orders now refuse wildcard and malformed DNS names. HTTP-01 proves control
+  of one host, so it cannot authorize a wildcard certificate.
 - Added `ANOPKI_ACME_HTTP01_ALLOWED_PRIVATE_RANGES`, which lets HTTP-01 reach
   the listed private networks. Private addresses are still refused by default.
 - The service now refuses a database that a newer version has migrated.
